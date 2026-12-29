@@ -3,7 +3,8 @@
 // Предоставляет RPC-методы для клиентского рендерера:
 // - getCache: мгновенно отдаёт сохранённый кэш эмодзи;
 // - resolveEmojis: подбирает эмодзи по названию + контексту транскрипта через
-//   лёгкую AI-модель (с дедупликацией, батчингом и локальным офлайн-резервом).
+//   лёгкую AI-модель (если есть живой auth token) или мгновенно через локальный
+//   офлайн-классификатор; поддерживает ренейм и принудительный «Change Emoji».
 // ============================================================================
 
 import path from 'node:path';
@@ -17,6 +18,32 @@ const aiMod = await import(`./ai-client.mjs${cacheBust}`);
 const MAX_BATCH_SIZE = 12;
 const MAX_TITLE_LENGTH = 160;
 const MAX_PROJECT_LENGTH = 80;
+const MAX_AVOID_EMOJIS = 12;
+
+/**
+ * Санитизирует список эмодзи, которые нужно исключить при ручном переподборе «Change Emoji».
+ */
+function sanitizeAvoidEmojis(rawAvoidList, currentCachedEmoji = '') {
+  const unique = [];
+  const seen = new Set();
+  const pushValid = (rawValue) => {
+    const clean = fallbackMod.extractSingleEmoji(String(rawValue || ''));
+    if (clean && !seen.has(clean) && unique.length < MAX_AVOID_EMOJIS) {
+      seen.add(clean);
+      unique.push(clean);
+    }
+  };
+
+  if (Array.isArray(rawAvoidList)) {
+    for (const item of rawAvoidList) {
+      pushValid(item);
+    }
+  }
+  if (currentCachedEmoji) {
+    pushValid(currentCachedEmoji);
+  }
+  return unique;
+}
 
 /**
  * Создаёт экземпляр Node-бэкенда для мода `emoji-chat`.
@@ -24,8 +51,9 @@ const MAX_PROJECT_LENGTH = 80;
 export function createBackend(hostCtx) {
   const storePath = path.join(hostCtx.dataDir, 'emoji-chat.json');
   const storeData = storeMod.loadEmojiStore(storePath);
-  const inFlightByKey = new Map(); // `${cascadeId}::${titleKey}` -> Promise<entry>
+  const inFlightByKey = new Map(); // dedupKey -> Promise<entry>
   let disposed = false;
+  let forceNonceCounter = 0;
 
   const log = (...args) => {
     try {
@@ -50,7 +78,8 @@ export function createBackend(hostCtx) {
   }
 
   /**
-   * Обогащает входные элементы контекстом первого сообщения из transcript.jsonl и флагами ренейма.
+   * Обогащает входные элементы контекстом первого сообщения из transcript.jsonl,
+   * флагами ренейма и параметрами принудительного переподбора «Change Emoji».
    */
   function prepareItemsForResolution(rawItems) {
     const nowMs = Date.now();
@@ -70,8 +99,9 @@ export function createBackend(hostCtx) {
         continue;
       }
 
+      const force = Boolean(rawItem.force);
       const cached = storeData.entries[cascadeId];
-      if (storeMod.isCacheEntryFresh(cached, titleKey, nowMs)) {
+      if (!force && storeMod.isCacheEntryFresh(cached, titleKey, nowMs)) {
         resolved[cascadeId] = {
           emoji: cached.emoji,
           titleKey: cached.titleKey,
@@ -81,8 +111,11 @@ export function createBackend(hostCtx) {
         continue;
       }
 
-      const dedupKey = `${cascadeId}::${titleKey}`;
-      if (inFlightByKey.has(dedupKey)) {
+      let dedupKey = `${cascadeId}::${titleKey}`;
+      if (force) {
+        forceNonceCounter += 1;
+        dedupKey = `${dedupKey}::force::${forceNonceCounter}`;
+      } else if (inFlightByKey.has(dedupKey)) {
         waitPromises.push(
           inFlightByKey.get(dedupKey).then((entry) => {
             if (entry) {
@@ -98,7 +131,8 @@ export function createBackend(hostCtx) {
       }
       seenKeysInCall.add(dedupKey);
 
-      const isRename = Boolean(cached && cached.titleKey && cached.titleKey !== titleKey);
+      const isRename = !force && Boolean(cached && cached.titleKey && cached.titleKey !== titleKey);
+      const avoidEmojis = force ? sanitizeAvoidEmojis(rawItem.avoidEmojis, cached?.emoji || '') : [];
       const projectRaw = String(rawItem.project || '').trim();
       const project = (
         projectRaw.includes('://') ? contextMod.extractProjectNameFromUri(projectRaw) : projectRaw
@@ -114,6 +148,9 @@ export function createBackend(hostCtx) {
         project,
         context: contextSnippet,
         isRename,
+        isRegenerate: force,
+        force,
+        avoidEmojis,
         previousTitle: isRename ? cached.title : '',
         previousEmoji: isRename ? cached.emoji : '',
       });
@@ -123,19 +160,18 @@ export function createBackend(hostCtx) {
   }
 
   /**
-   * Выполняет резолв одного батча через AI (с мгновенным fallback при сбое) и обновляет кэш.
+   * Выполняет резолв одного батча через AI (при наличии auth token) с тихим переходом
+   * на локальный офлайн-подбор и обновляет кэш.
    */
   async function resolveBatch(batchItems) {
     const batchResults = {};
     let aiMap = {};
     let usedAi = false;
+    const hasForced = batchItems.some((item) => item.force);
 
     if (!disposed) {
       const aiOutcome = await aiMod.generateEmojisWithAi(batchItems, {
-        hostDataDir: hostCtx.dataDir,
-        dataFilePath: storePath,
-        hostMods: hostCtx.mods,
-        getSettings: hostCtx.getSettings,
+        bypassCooldown: hasForced,
         logger: log,
       });
       if (aiOutcome.ok && aiOutcome.emojisByCascadeId) {
@@ -148,33 +184,38 @@ export function createBackend(hostCtx) {
     let dirty = false;
 
     for (const item of batchItems) {
-      const aiEmoji = fallbackMod.extractSingleEmoji(aiMap[item.cascadeId] || '');
+      const rawAiEmoji = fallbackMod.extractSingleEmoji(aiMap[item.cascadeId] || '');
+      // При ручном «Change Emoji» отвергаем повтор уже показанного эмодзи, чтобы результат всегда менялся
+      const avoidSet = item.isRegenerate ? new Set(item.avoidEmojis || []) : null;
+      const acceptedAiEmoji = rawAiEmoji && (!avoidSet || !avoidSet.has(rawAiEmoji)) ? rawAiEmoji : '';
+
       const finalEmoji =
-        aiEmoji ||
+        acceptedAiEmoji ||
         fallbackMod.pickFallbackEmoji({
           title: item.title,
           context: item.context,
           project: item.project,
           isRename: item.isRename,
+          avoidEmojis: item.isRegenerate ? item.avoidEmojis : [],
         });
-      const source = aiEmoji ? 'ai' : 'fallback';
+      const source = acceptedAiEmoji ? 'ai' : 'fallback';
 
-        const savedRecord = {
-          emoji: finalEmoji,
-          title: item.title,
-          titleKey: item.titleKey,
-          source,
-          updatedAt: nowMs,
-        };
-        storeData.entries[item.cascadeId] = savedRecord;
-        dirty = true;
+      const savedRecord = {
+        emoji: finalEmoji,
+        title: item.title,
+        titleKey: item.titleKey,
+        source,
+        updatedAt: nowMs,
+      };
+      storeData.entries[item.cascadeId] = savedRecord;
+      dirty = true;
 
-        batchResults[item.cascadeId] = {
-          emoji: finalEmoji,
-          titleKey: item.titleKey,
-          source,
-          updatedAt: nowMs,
-        };
+      batchResults[item.cascadeId] = {
+        emoji: finalEmoji,
+        titleKey: item.titleKey,
+        source,
+        updatedAt: nowMs,
+      };
     }
 
     if (dirty) {
@@ -207,7 +248,7 @@ export function createBackend(hostCtx) {
       },
 
       /**
-       * Подбирает эмодзи для одного или нескольких чатов (при создании, старте или переименовании).
+       * Подбирает эмодзи для одного или нескольких чатов (создание, ренейм или «Change Emoji»).
        */
       async resolveEmojis(payload) {
         const rawItems = Array.isArray(payload?.items) ? payload.items : [];

@@ -89,7 +89,18 @@ html[data-ag-cr-mod-emoji-chat="1"] .ag-cr-ec-sep.ag-cr-ec-sep-space {
   display: none;
 }
 
-/* Мягкое состояние переосмысления эмодзи после переименования чата */
+/* Кнопка «Change Emoji» в меню троеточия чата: полностью повторяет нативный стиль */
+html[data-ag-cr-mod-emoji-chat="1"] .ag-cr-ec-menu-item {
+  position: relative;
+}
+
+html[data-ag-cr-mod-emoji-chat="1"] .ag-cr-ec-menu-item svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+/* Мягкое состояние переосмысления эмодзи после переименования или «Change Emoji» */
 html[data-ag-cr-mod-emoji-chat="1"] .ag-cr-ec-prefix.ag-cr-ec-rethinking {
   opacity: 0.45;
   animation: agCrEcPulse 950ms ease-in-out infinite;

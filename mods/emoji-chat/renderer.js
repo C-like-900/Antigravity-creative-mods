@@ -9,6 +9,8 @@
 // - фоново предпрогревает скрытые в Redux чаты, чтобы при раскрытии они уже были готовы;
 // - при переименовании скрывает префикс на время редактирования, а после
 //   сохранения нового названия автоматически переосмысляет эмодзи;
+// - добавляет пункт «Change Emoji» под «Rename» в меню троеточия чата для
+//   повторного автоподбора нового эмодзи по контексту;
 // - при выключении мода бесследно удаляет все вставленные узлы.
 // ============================================================================
 
@@ -19,6 +21,7 @@
 function createEmojiChatCore() {
   const FALLBACK_RETRY_COOLDOWN_MS = 5 * 60 * 1000;
   const FAILED_REQUEST_COOLDOWN_MS = 30 * 1000;
+  const DEFAULT_MAX_AVOID_HISTORY = 8;
 
   const PLACEHOLDER_TITLE_RE =
     /^(?:new\s+(?:conversation|chat)|untitled(?:\s+(?:conversation|chat))?|новый\s+(?:диалог|чат)|без\s+названия|generating\.{0,3}|loading\.{0,3}|\.{2,}|…+|新对话|新しい会話)$/i;
@@ -59,6 +62,20 @@ function createEmojiChatCore() {
    */
   function getSeparatorSpec(separatorStyle) {
     return SEPARATOR_SPECS[separatorStyle] || SEPARATOR_SPECS.dot;
+  }
+
+  /**
+   * Добавляет показанный эмодзи в компактную историю исключений для повторных кликов «Change Emoji».
+   */
+  function appendAvoidedEmoji(historyList, emoji, maxHistory = DEFAULT_MAX_AVOID_HISTORY) {
+    const cleanEmoji = String(emoji || '').trim();
+    const base = Array.isArray(historyList) ? historyList.filter((item) => typeof item === 'string' && item.trim()) : [];
+    if (!cleanEmoji) {
+      return base.slice(-maxHistory);
+    }
+    const filtered = base.filter((item) => item !== cleanEmoji);
+    filtered.push(cleanEmoji);
+    return filtered.slice(-maxHistory);
   }
 
   /**
@@ -205,6 +222,7 @@ function createEmojiChatCore() {
     normalizeTitleKey,
     isPlaceholderTitle,
     getSeparatorSpec,
+    appendAvoidedEmoji,
     extractProjectNameFromUri,
     readSummaryTimestampMs,
     evaluateResolutionNeed,
@@ -219,8 +237,11 @@ function createEmojiChatCore() {
 const core = createEmojiChatCore();
 
 const PREFIX_ATTR = 'data-ag-cr-ec-prefix';
+const MENU_ITEM_ATTR = 'data-ag-cr-ec-menu-item';
 const POP_CLASS = 'ag-cr-ec-pop';
 const RETHINKING_CLASS = 'ag-cr-ec-rethinking';
+const CHANGE_EMOJI_LABEL = 'Change Emoji';
+const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const BATCH_DEBOUNCE_MS = 120;
 const SINGLE_CHAT_DEBOUNCE_MS = 45;
@@ -229,8 +250,10 @@ const PREWARM_INTERVAL_MS = 10_000;
 const PREWARM_MAX_CHATS = 60;
 const MAX_CLIENT_BATCH_SIZE = 12;
 const RPC_TIMEOUT_MS = 28_000;
+const KEBAB_MEMORY_TTL_MS = 2500;
 
 ctx.claim('sidebar:row-emoji');
+ctx.claim('sidebar:chat-menu-emoji');
 ctx.claim('header:chat-emoji');
 
 let settings = ctx.settings.all();
@@ -243,8 +266,12 @@ let isMicrotaskSyncQueued = false;
 const emojiCache = new Map();
 // Очередь чатов на отправку в backend.resolveEmojis: cascadeId -> { cascadeId, title, titleKey, project, isRename, priority }
 const queuedItems = new Map();
-// Текущие выполняющиеся запросы: cascadeId -> titleKey
+// Текущие выполняющиеся автозапросы: cascadeId -> titleKey
 const inFlightTitleKeys = new Map();
+// Чаты, для которых прямо сейчас запущен ручной переподбор «Change Emoji»
+const regeneratingCascadeIds = new Set();
+// История уже показанных эмодзи по чату (для разнообразного переподбора «Change Emoji»): cascadeId -> { titleKey, emojis }
+const avoidHistoryByCascadeId = new Map();
 // Метки временных ошибок RPC: `${cascadeId}::${titleKey}` -> timestampMs
 const failedRequests = new Map();
 
@@ -252,11 +279,14 @@ let batchFlushTimerId = 0;
 let isBatchFlushRunning = false;
 let lastPrewarmAtMs = 0;
 let rafClickSyncId = 0;
+let lastKebabCascadeId = '';
+let lastKebabAtMs = 0;
 
 let observedSidebarEl = null;
 let sidebarObserver = null;
 let observedBreadcrumbEl = null;
 let breadcrumbObserver = null;
+let bodyPortalObserver = null;
 
 // ============================================================================
 // 3. Чтение состояния Antigravity (Redux summaries, проект, режим Rename)
@@ -357,6 +387,51 @@ function findSidebarRowTitleTarget(rowElement) {
     return candidate;
   }
   return null;
+}
+
+/**
+ * Находит строку сайдбара по `cascadeId`.
+ */
+function findSidebarRowByCascadeId(cascadeId) {
+  if (!cascadeId) {
+    return null;
+  }
+  const rows = document.querySelectorAll(
+    '[data-testid="conversation-row-sidebar"], [data-testid="conversation-row"]',
+  );
+  for (let i = 0; i < rows.length; i += 1) {
+    if (String(rows[i].getAttribute('data-cascade-id') || '').trim() === cascadeId) {
+      return rows[i];
+    }
+  }
+  return null;
+}
+
+/**
+ * Возвращает актуальные название и проект чата из строки сайдбара или Redux summaries.
+ */
+function resolveChatDescriptor(cascadeId, rowElement = null) {
+  const summaryMaps = ctx.state.getTrajectorySummaries();
+  const summary = getSummaryEntry(summaryMaps, cascadeId);
+  const resolvedRow = rowElement && rowElement.isConnected ? rowElement : findSidebarRowByCascadeId(cascadeId);
+
+  let rawTitle = '';
+  if (resolvedRow) {
+    const titleSpan = findSidebarRowTitleTarget(resolvedRow);
+    if (titleSpan) {
+      rawTitle = String(titleSpan.textContent || '').replace(/\s+/g, ' ').trim();
+    }
+  }
+  if (!rawTitle && summary) {
+    rawTitle = String(summary.annotations?.title || summary.summary || '').replace(/\s+/g, ' ').trim();
+  }
+
+  const project = resolveProjectName(cascadeId, summary, resolvedRow);
+  return {
+    title: rawTitle,
+    titleKey: core.normalizeTitleKey(rawTitle),
+    project,
+  };
 }
 
 /**
@@ -547,7 +622,401 @@ function removeAllPrefixes() {
 }
 
 // ============================================================================
-// 6. Очередь батч-запросов к Node-бэкенду (создание, предпрогрев, переименование)
+// 6. Пункт «Change Emoji» в меню троеточия чата (строго под «Rename»)
+// ============================================================================
+
+/**
+ * Создаёт монохромную иконку 16×16 (смайлик с искрой AI) в стиле Material Symbols Antigravity.
+ */
+function createChangeEmojiIconElement() {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('xmlns', SVG_NS);
+  svg.setAttribute('width', '16');
+  svg.setAttribute('height', '16');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.5');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('class', 'text-secondary-foreground shrink-0');
+
+  // Контур смайлика с открытым правым верхним сектором под искру
+  const faceArc = document.createElementNS(SVG_NS, 'path');
+  faceArc.setAttribute('d', 'M18.24 11.06A7.5 7.5 0 1 1 12.94 5.76');
+  svg.appendChild(faceArc);
+
+  // Улыбка
+  const smilePath = document.createElementNS(SVG_NS, 'path');
+  smilePath.setAttribute('d', 'M8.1 14.7Q11 17.4 13.9 14.7');
+  svg.appendChild(smilePath);
+
+  // Глаза
+  const leftEye = document.createElementNS(SVG_NS, 'circle');
+  leftEye.setAttribute('cx', '8.6');
+  leftEye.setAttribute('cy', '11.4');
+  leftEye.setAttribute('r', '1');
+  leftEye.setAttribute('fill', 'currentColor');
+  leftEye.setAttribute('stroke', 'none');
+  svg.appendChild(leftEye);
+
+  const rightEye = document.createElementNS(SVG_NS, 'circle');
+  rightEye.setAttribute('cx', '13.4');
+  rightEye.setAttribute('cy', '11.4');
+  rightEye.setAttribute('r', '1');
+  rightEye.setAttribute('fill', 'currentColor');
+  rightEye.setAttribute('stroke', 'none');
+  svg.appendChild(rightEye);
+
+  // 4-лучевая искра в правом верхнем углу
+  const sparkle = document.createElementNS(SVG_NS, 'path');
+  sparkle.setAttribute('d', 'M18.5 2.2L19.35 4.65L21.8 5.5L19.35 6.35L18.5 8.8L17.65 6.35L15.2 5.5L17.65 4.65Z');
+  sparkle.setAttribute('fill', 'currentColor');
+  sparkle.setAttribute('stroke', 'none');
+  svg.appendChild(sparkle);
+
+  return svg;
+}
+
+/**
+ * Определяет ID чата и кнопку-триггер, для которых открыто указанное меню действий.
+ */
+function resolveConversationMenuContext(menuEl) {
+  if (!menuEl || !menuEl.isConnected) {
+    return null;
+  }
+
+  // 1. Самый точный способ — Base UI связывает меню с кнопкой через aria-labelledby
+  const labelledBy = String(menuEl.getAttribute('aria-labelledby') || '').trim();
+  if (labelledBy) {
+    const triggerEl = document.getElementById(labelledBy);
+    const rowEl = triggerEl?.closest?.('[data-cascade-id]') || null;
+    const cascadeId = String(rowEl?.getAttribute?.('data-cascade-id') || '').trim();
+    if (cascadeId) {
+      return { cascadeId, rowElement: rowEl, triggerElement: triggerEl };
+    }
+  }
+
+  // 2. Резерв — кнопка троеточия с aria-expanded="true"
+  const expandedBtn = document.querySelector('[data-testid="conversation-kebab"][aria-expanded="true"]');
+  if (expandedBtn) {
+    const rowEl = expandedBtn.closest?.('[data-cascade-id]') || null;
+    const cascadeId = String(rowEl?.getAttribute?.('data-cascade-id') || '').trim();
+    if (cascadeId) {
+      return { cascadeId, rowElement: rowEl, triggerElement: expandedBtn };
+    }
+  }
+
+  // 3. Последний кликнутый kebab в пределах короткого окна
+  if (lastKebabCascadeId && Date.now() - lastKebabAtMs < KEBAB_MEMORY_TTL_MS) {
+    const rowEl = findSidebarRowByCascadeId(lastKebabCascadeId);
+    const triggerEl = rowEl?.querySelector?.('[data-testid="conversation-kebab"]') || null;
+    return { cascadeId: lastKebabCascadeId, rowElement: rowEl, triggerElement: triggerEl };
+  }
+
+  return null;
+}
+
+/**
+ * Аккуратно закрывает открытое меню Base UI после клика по «Change Emoji».
+ */
+function closeConversationMenu(menuEl, triggerElement) {
+  try {
+    const escapeEvent = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      code: 'Escape',
+      keyCode: 27,
+      bubbles: true,
+      cancelable: true,
+    });
+    if (menuEl && menuEl.isConnected) {
+      menuEl.dispatchEvent(escapeEvent);
+    } else {
+      document.dispatchEvent(escapeEvent);
+    }
+  } catch {
+    // Игнорируем ошибку синтетического Escape
+  }
+
+  window.setTimeout(() => {
+    if (isDisposed || !menuEl || !menuEl.isConnected) {
+      return;
+    }
+    try {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          code: 'Escape',
+          keyCode: 27,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    } catch {
+      // Переходим к запасному закрытию по триггеру
+    }
+    if (menuEl.isConnected && triggerElement && triggerElement.isConnected) {
+      try {
+        triggerElement.click();
+      } catch {
+        // Игнорируем ошибку закрытия
+      }
+    }
+  }, 30);
+}
+
+/**
+ * Принудительно перезапускает автоподбор эмодзи для конкретного чата по кнопке «Change Emoji».
+ */
+async function triggerManualEmojiRegeneration(cascadeId, rowElement = null) {
+  if (isDisposed || !cascadeId || regeneratingCascadeIds.has(cascadeId)) {
+    return;
+  }
+
+  const descriptor = resolveChatDescriptor(cascadeId, rowElement);
+  if (!descriptor.title || core.isPlaceholderTitle(descriptor.title)) {
+    return;
+  }
+
+  const cached = emojiCache.get(cascadeId) || null;
+  const existingHistory = avoidHistoryByCascadeId.get(cascadeId);
+  const baseHistory = existingHistory && existingHistory.titleKey === descriptor.titleKey
+    ? existingHistory.emojis
+    : [];
+  const avoidEmojis = core.appendAvoidedEmoji(baseHistory, cached?.emoji || '');
+
+  avoidHistoryByCascadeId.set(cascadeId, {
+    titleKey: descriptor.titleKey,
+    emojis: avoidEmojis,
+  });
+
+  queuedItems.delete(cascadeId);
+  failedRequests.delete(`${cascadeId}::${descriptor.titleKey}`);
+  regeneratingCascadeIds.add(cascadeId);
+
+  // Мгновенно запускаем мягкую пульсацию переосмысления в сайдбаре и шапке
+  syncAllDom(null);
+
+  const updatedIds = new Set();
+  try {
+    const response = await ctx.rpc.call(
+      'resolveEmojis',
+      {
+        items: [
+          {
+            cascadeId,
+            title: descriptor.title,
+            project: descriptor.project,
+            force: true,
+            avoidEmojis,
+          },
+        ],
+      },
+      RPC_TIMEOUT_MS,
+    );
+
+    if (isDisposed) {
+      return;
+    }
+
+    const entry = response?.entries?.[cascadeId];
+    if (entry && typeof entry.emoji === 'string' && entry.emoji) {
+      emojiCache.set(cascadeId, {
+        emoji: entry.emoji,
+        titleKey: entry.titleKey || descriptor.titleKey,
+        source: entry.source === 'ai' ? 'ai' : 'fallback',
+        cachedAtMs: Number(entry.updatedAt) || Date.now(),
+      });
+      updatedIds.add(cascadeId);
+    }
+  } catch {
+    // Тихо оставляем текущий эмодзи без спама ошибками в консоль
+  } finally {
+    regeneratingCascadeIds.delete(cascadeId);
+    if (!isDisposed) {
+      syncAllDom(updatedIds.size > 0 ? updatedIds : null);
+    }
+  }
+}
+
+/**
+ * Создаёт DOM-узел пункта «Change Emoji», точно повторяющий стили и поведение нативного меню Antigravity.
+ */
+function createChangeEmojiMenuItem(renameItem, { menuEl, cascadeId, rowElement, triggerElement, disabled }) {
+  const itemEl = document.createElement('div');
+  itemEl.setAttribute('role', 'menuitem');
+  itemEl.setAttribute('tabindex', '-1');
+  itemEl.setAttribute(MENU_ITEM_ATTR, '1');
+  itemEl.setAttribute('data-ag-cr-owned', '1');
+  itemEl.dataset.ecCascadeId = cascadeId;
+  itemEl.className = `${renameItem.className} ag-cr-ec-menu-item`.trim();
+
+  if (disabled) {
+    itemEl.setAttribute('data-disabled', '');
+    itemEl.setAttribute('aria-disabled', 'true');
+  }
+
+  const iconEl = createChangeEmojiIconElement();
+  const labelEl = document.createElement('span');
+  labelEl.className = 'truncate';
+  labelEl.textContent = CHANGE_EMOJI_LABEL;
+
+  itemEl.appendChild(iconEl);
+  itemEl.appendChild(labelEl);
+
+  const highlightSelf = () => {
+    if (itemEl.hasAttribute('data-disabled')) {
+      return;
+    }
+    const siblings = menuEl.querySelectorAll('[role="menuitem"][data-highlighted]');
+    for (let i = 0; i < siblings.length; i += 1) {
+      if (siblings[i] !== itemEl) {
+        siblings[i].removeAttribute('data-highlighted');
+      }
+    }
+    // Снимаем :focus с нативного соседа (например, Rename при открытии меню), чтобы не было двойной подсветки
+    const activeEl = document.activeElement;
+    if (activeEl && activeEl !== itemEl && activeEl !== menuEl && menuEl.contains(activeEl)) {
+      try {
+        menuEl.focus({ preventScroll: true });
+      } catch {
+        // Игнорируем ошибку переноса фокуса
+      }
+    }
+    itemEl.setAttribute('data-highlighted', '');
+  };
+
+  const clearSelfHighlight = () => {
+    itemEl.removeAttribute('data-highlighted');
+  };
+
+  const handleActivate = (event) => {
+    if (itemEl.hasAttribute('data-disabled')) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    closeConversationMenu(menuEl, triggerElement);
+    void triggerManualEmojiRegeneration(cascadeId, rowElement);
+  };
+
+  itemEl.addEventListener('pointerenter', highlightSelf);
+  itemEl.addEventListener('pointerleave', clearSelfHighlight);
+  itemEl.addEventListener('focus', highlightSelf);
+  itemEl.addEventListener('blur', clearSelfHighlight);
+  itemEl.addEventListener('click', handleActivate);
+  itemEl.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      handleActivate(event);
+    }
+  });
+
+  return itemEl;
+}
+
+/**
+ * Вставляет пункт «Change Emoji» прямо под «Rename» в каждом открытом меню действий чата.
+ */
+function syncConversationMenus() {
+  if (isDisposed) {
+    return;
+  }
+
+  const menus = document.querySelectorAll('[role="menu"]');
+  if (menus.length === 0) {
+    return;
+  }
+
+  for (let i = 0; i < menus.length; i += 1) {
+    const menuEl = menus[i];
+    if (!menuEl || !menuEl.isConnected) {
+      continue;
+    }
+
+    const renameItem = menuEl.querySelector('[data-testid="conversation-rename-menu-item"]');
+    if (!renameItem) {
+      continue;
+    }
+
+    const menuCtx = resolveConversationMenuContext(menuEl);
+    if (!menuCtx || !menuCtx.cascadeId) {
+      continue;
+    }
+
+    const descriptor = resolveChatDescriptor(menuCtx.cascadeId, menuCtx.rowElement);
+    const isDisabled =
+      regeneratingCascadeIds.has(menuCtx.cascadeId) ||
+      !descriptor.title ||
+      core.isPlaceholderTitle(descriptor.title);
+
+    const existingItem = menuEl.querySelector(`[${MENU_ITEM_ATTR}="1"]`);
+    if (existingItem) {
+      if (existingItem.dataset.ecCascadeId === menuCtx.cascadeId) {
+        isMutatingOwnDom = true;
+        try {
+          if (isDisabled) {
+            existingItem.setAttribute('data-disabled', '');
+            existingItem.setAttribute('aria-disabled', 'true');
+          } else {
+            existingItem.removeAttribute('data-disabled');
+            existingItem.removeAttribute('aria-disabled');
+          }
+          if (renameItem.nextSibling !== existingItem) {
+            renameItem.insertAdjacentElement('afterend', existingItem);
+          }
+        } finally {
+          isMutatingOwnDom = false;
+        }
+        continue;
+      }
+      isMutatingOwnDom = true;
+      try {
+        existingItem.remove();
+      } finally {
+        isMutatingOwnDom = false;
+      }
+    }
+
+    const changeEmojiItem = createChangeEmojiMenuItem(renameItem, {
+      menuEl,
+      cascadeId: menuCtx.cascadeId,
+      rowElement: menuCtx.rowElement,
+      triggerElement: menuCtx.triggerElement,
+      disabled: isDisabled,
+    });
+
+    isMutatingOwnDom = true;
+    try {
+      renameItem.insertAdjacentElement('afterend', changeEmojiItem);
+    } finally {
+      isMutatingOwnDom = false;
+    }
+  }
+}
+
+/**
+ * Удаляет все вставленные пункты меню «Change Emoji» (для чистого teardown).
+ */
+function removeAllMenuItems() {
+  isMutatingOwnDom = true;
+  try {
+    document.querySelectorAll(`[${MENU_ITEM_ATTR}="1"]`).forEach((element) => {
+      try {
+        element.remove();
+      } catch {
+        // Элемент мог быть уже отсоединён
+      }
+    });
+  } finally {
+    isMutatingOwnDom = false;
+  }
+}
+
+// ============================================================================
+// 7. Очередь батч-запросов к Node-бэкенду (создание, предпрогрев, переименование)
 // ============================================================================
 
 /**
@@ -694,6 +1163,9 @@ function prewarmHiddenSummaries(summaryMaps, nowMs) {
 
   for (let i = 0; i < candidates.length; i += 1) {
     const candidate = candidates[i];
+    if (regeneratingCascadeIds.has(candidate.cascadeId)) {
+      continue;
+    }
     const cached = emojiCache.get(candidate.cascadeId) || null;
     const inFlightKey = inFlightTitleKeys.get(candidate.cascadeId) || '';
     const failedAtMs = failedRequests.get(`${candidate.cascadeId}::${candidate.titleKey}`) || 0;
@@ -720,7 +1192,7 @@ function prewarmHiddenSummaries(summaryMaps, nowMs) {
 }
 
 // ============================================================================
-// 7. Главный цикл синхронизации сайдбара и шапки чата
+// 8. Главный цикл синхронизации сайдбара, шапки и меню чатов
 // ============================================================================
 
 /**
@@ -754,7 +1226,7 @@ function syncSidebarRow(rowElement, { editingCascadeId, summaryMaps, nowMs, anim
   const inFlightKey = inFlightTitleKeys.get(cascadeId) || '';
   const failedAtMs = failedRequests.get(`${cascadeId}::${titleKey}`) || 0;
 
-  if (isCacheLoaded) {
+  if (isCacheLoaded && !regeneratingCascadeIds.has(cascadeId)) {
     const decision = core.evaluateResolutionNeed({
       titleKey,
       cachedEntry: cached,
@@ -764,6 +1236,9 @@ function syncSidebarRow(rowElement, { editingCascadeId, summaryMaps, nowMs, anim
     });
 
     if (decision.needed) {
+      if (decision.isRename) {
+        avoidHistoryByCascadeId.delete(cascadeId);
+      }
       const summary = getSummaryEntry(summaryMaps, cascadeId);
       const project = resolveProjectName(cascadeId, summary, rowElement);
       enqueueChatResolution({
@@ -778,9 +1253,10 @@ function syncSidebarRow(rowElement, { editingCascadeId, summaryMaps, nowMs, anim
   }
 
   const isRethinking = Boolean(
-    cached &&
-      cached.titleKey !== titleKey &&
-      (inFlightKey === titleKey || queuedItems.get(cascadeId)?.titleKey === titleKey),
+    regeneratingCascadeIds.has(cascadeId) ||
+      (cached &&
+        cached.titleKey !== titleKey &&
+        (inFlightKey === titleKey || queuedItems.get(cascadeId)?.titleKey === titleKey)),
   );
 
   if (cached && cached.emoji) {
@@ -837,7 +1313,7 @@ function syncHeaderBreadcrumb({ activeCascadeId, editingCascadeId, summaryMaps, 
   const inFlightKey = inFlightTitleKeys.get(activeCascadeId) || '';
   const failedAtMs = failedRequests.get(`${activeCascadeId}::${titleKey}`) || 0;
 
-  if (isCacheLoaded) {
+  if (isCacheLoaded && !regeneratingCascadeIds.has(activeCascadeId)) {
     const decision = core.evaluateResolutionNeed({
       titleKey,
       cachedEntry: cached,
@@ -847,6 +1323,9 @@ function syncHeaderBreadcrumb({ activeCascadeId, editingCascadeId, summaryMaps, 
     });
 
     if (decision.needed) {
+      if (decision.isRename) {
+        avoidHistoryByCascadeId.delete(activeCascadeId);
+      }
       const project = resolveProjectName(activeCascadeId, summary, null);
       enqueueChatResolution({
         cascadeId: activeCascadeId,
@@ -860,9 +1339,10 @@ function syncHeaderBreadcrumb({ activeCascadeId, editingCascadeId, summaryMaps, 
   }
 
   const isRethinking = Boolean(
-    cached &&
-      cached.titleKey !== titleKey &&
-      (inFlightKey === titleKey || queuedItems.get(activeCascadeId)?.titleKey === titleKey),
+    regeneratingCascadeIds.has(activeCascadeId) ||
+      (cached &&
+        cached.titleKey !== titleKey &&
+        (inFlightKey === titleKey || queuedItems.get(activeCascadeId)?.titleKey === titleKey)),
   );
 
   if (cached && cached.emoji) {
@@ -879,7 +1359,7 @@ function syncHeaderBreadcrumb({ activeCascadeId, editingCascadeId, summaryMaps, 
 }
 
 /**
- * Перепривязывает MutationObserver к актуальному сайдбару и верхней навигации (если React их пересоздал).
+ * Перепривязывает MutationObserver к сайдбару, верхней навигации и порталу меню в `document.body`.
  */
 function ensureDomObservers() {
   const sidebarEl = ctx.dom.findSidebar();
@@ -918,33 +1398,44 @@ function ensureDomObservers() {
       { childList: true, subtree: true, characterData: true },
     );
   }
+
+  if (!bodyPortalObserver && document.body) {
+    bodyPortalObserver = ctx.observeMutation(
+      document.body,
+      handleBodyPortalMutations,
+      { childList: true },
+    );
+  }
 }
 
 /**
- * Проверяет, касается ли список DOM-мутаций только наших собственных элементов префикса.
+ * Проверяет, касается ли список DOM-мутаций только наших собственных элементов мода.
  */
 function isOnlyOwnDomMutation(mutations) {
   if (!Array.isArray(mutations) || mutations.length === 0) {
     return true;
   }
+  const isOwnNode = (node) =>
+    Boolean(node?.nodeType === 1 && (node.hasAttribute?.(PREFIX_ATTR) || node.hasAttribute?.(MENU_ITEM_ATTR)));
+
   for (let i = 0; i < mutations.length; i += 1) {
     const mutation = mutations[i];
     const target = mutation.target;
     const targetEl = target?.nodeType === 1 ? target : target?.parentElement;
-    if (targetEl?.closest?.(`[${PREFIX_ATTR}="1"]`)) {
+    if (targetEl?.closest?.(`[${PREFIX_ATTR}="1"], [${MENU_ITEM_ATTR}="1"]`)) {
       continue;
     }
     if (mutation.type === 'childList') {
       let hasForeignNode = false;
       for (const node of mutation.addedNodes) {
-        if (!(node?.nodeType === 1 && node.hasAttribute?.(PREFIX_ATTR))) {
+        if (!isOwnNode(node)) {
           hasForeignNode = true;
           break;
         }
       }
       if (!hasForeignNode) {
         for (const node of mutation.removedNodes) {
-          if (!(node?.nodeType === 1 && node.hasAttribute?.(PREFIX_ATTR))) {
+          if (!isOwnNode(node)) {
             hasForeignNode = true;
             break;
           }
@@ -957,6 +1448,32 @@ function isOnlyOwnDomMutation(mutations) {
     return false;
   }
   return true;
+}
+
+/**
+ * Синхронная (микротасковая, 0 мс до paint) реакция на появление Base UI портала меню в `document.body`.
+ */
+function handleBodyPortalMutations(mutations) {
+  if (isDisposed || isMutatingOwnDom || !Array.isArray(mutations)) {
+    return;
+  }
+  for (let i = 0; i < mutations.length; i += 1) {
+    const added = mutations[i].addedNodes;
+    for (let j = 0; j < added.length; j += 1) {
+      const node = added[j];
+      if (node?.nodeType !== 1) {
+        continue;
+      }
+      if (
+        node.hasAttribute?.('data-base-ui-portal') ||
+        node.getAttribute?.('role') === 'menu' ||
+        node.querySelector?.('[role="menu"]')
+      ) {
+        syncConversationMenus();
+        return;
+      }
+    }
+  }
 }
 
 /**
@@ -986,7 +1503,7 @@ function handleObservedMutations(mutations) {
 }
 
 /**
- * Полный проход синхронизации всех видимых строк сайдбара и шапки активного чата.
+ * Полный проход синхронизации всех видимых строк сайдбара, шапки активного чата и открытых меню.
  */
 function syncAllDom(animatedCascadeIds = null) {
   if (isDisposed) {
@@ -1009,11 +1526,12 @@ function syncAllDom(animatedCascadeIds = null) {
   }
 
   syncHeaderBreadcrumb({ activeCascadeId, editingCascadeId, summaryMaps, nowMs, animatedCascadeIds });
+  syncConversationMenus();
   prewarmHiddenSummaries(summaryMaps, nowMs);
 }
 
 // ============================================================================
-// 8. Жизненный цикл мода: первичная загрузка кэша, события, настройки и teardown
+// 9. Жизненный цикл мода: первичная загрузка кэша, события, настройки и teardown
 // ============================================================================
 
 async function bootstrapCacheAndSync() {
@@ -1045,6 +1563,29 @@ async function bootstrapCacheAndSync() {
     }
   }
 }
+
+// Фиксируем, для какого чата открывается меню троеточия (страховка на случай повторного использования портала)
+ctx.addEventListener(
+  document,
+  'pointerdown',
+  (event) => {
+    if (isDisposed) {
+      return;
+    }
+    const target = event.target;
+    const kebabBtn = target?.closest?.('[data-testid="conversation-kebab"]');
+    if (!kebabBtn) {
+      return;
+    }
+    const rowEl = kebabBtn.closest?.('[data-cascade-id]');
+    const cascadeId = String(rowEl?.getAttribute?.('data-cascade-id') || '').trim();
+    if (cascadeId) {
+      lastKebabCascadeId = cascadeId;
+      lastKebabAtMs = Date.now();
+    }
+  },
+  { capture: true, passive: true },
+);
 
 // Мгновенная страховка при кликах по элементам сайдбара ("Show More", проекты, фильтры, меню)
 ctx.addEventListener(
@@ -1106,8 +1647,17 @@ ctx.onDispose(() => {
   }
   breadcrumbObserver = null;
   observedBreadcrumbEl = null;
+  try {
+    bodyPortalObserver?.disconnect?.();
+  } catch {
+    // Игнорируем ошибку отключения
+  }
+  bodyPortalObserver = null;
   queuedItems.clear();
   inFlightTitleKeys.clear();
+  regeneratingCascadeIds.clear();
+  avoidHistoryByCascadeId.clear();
+  removeAllMenuItems();
   removeAllPrefixes();
 });
 

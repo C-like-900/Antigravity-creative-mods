@@ -288,6 +288,65 @@ const SEMANTIC_RULES = [
   compileWordBoundaryRule('🌌', 10, ['space', 'star', 'planet', 'cosmos', 'astronomy', 'galaxy', 'orbit', 'космос', 'звезд', 'планет', 'астроном', 'орбит', 'галактик']),
 ];
 
+// Тематические альтернативы для кнопки «Change Emoji» в офлайн-режиме,
+// чтобы повторный переподбор всегда предлагал свежий уместный эмодзи по теме
+const CATEGORY_ALTERNATIVES = {
+  '🔥': ['🌋', '☄️', '🧨', '🕯️'],
+  '🎨': ['🖌️', '🌈', '🎭', '✏️'],
+  '✨': ['🌟', '💫', '🪄', '🎇'],
+  '🖼️': ['📷', '🎞️', '🧩', '🖌️'],
+  '😄': ['😎', '🤩', '🥳', '🎭'],
+  '🔔': ['📣', '📢', '⏰', '🛎️'],
+  '📧': ['✉️', '📨', '📬', '📮'],
+  '💬': ['🗨️', '💭', '🗣️', '📝'],
+  '🐛': ['🐞', '🪲', '🩺', '🔎'],
+  '🔧': ['🛠️', '🪛', '🔩', '🧰'],
+  '🧪': ['🧫', '🧬', '⚗️', '✅'],
+  '🔬': ['🔭', '🧬', '⚗️', '📑'],
+  '🛡️': ['🔒', '🗝️', '🧱', '🚨'],
+  '🔐': ['🔑', '🪪', '👤', '🛡️'],
+  '📊': ['📈', '📉', '🧮', '🪙'],
+  '⏱️': ['⏳', '⏲️', '🕰️', '⚡'],
+  '🚀': ['🛸', '⚡', '🎯', '✈️'],
+  '💰': ['💵', '💳', '🪙', '🏦'],
+  '⛏️': ['🧱', '🪨', '💎', '🪓'],
+  '🎮': ['🕹️', '👾', '🏆', '🎲'],
+  '🎵': ['🎶', '🎧', '🎸', '🎹'],
+  '🎬': ['🎥', '🎞️', '📺', '🍿'],
+  '🗄️': ['🗃️', '💾', '🧱', '📊'],
+  '🔌': ['🧩', '🔗', '⚡', '🛠️'],
+  '⚙️': ['🔩', '🛠️', '🖥️', '⚡'],
+  '🌐': ['🕸️', '📡', '🧭', '🛰️'],
+  '📱': ['📲', '⌚', '📟', '📡'],
+  '🐳': ['📦', '🚢', '🧱', '☁️'],
+  '🐧': ['💻', '⌨️', '🖥️', '⚙️'],
+  '🪟': ['🖥️', '💻', '⚙️', '🗂️'],
+  '🐙': ['🌿', '🌳', '🔀', '📦'],
+  '📦': ['🎁', '🗃️', '🧰', '🗂️'],
+  '🔀': ['✂️', '🎛️', '🧭', '⚡'],
+  '♻️': ['🧹', '🔄', '✨', '🛠️'],
+  '🏗️': ['🏛️', '🧱', '📐', '🗺️'],
+  '🧠': ['🤖', '🔮', '⚡', '🧬'],
+  '📝': ['✍️', '📄', '🗒️', '🖋️'],
+  '🎓': ['🏫', '📖', '📜', '🏅'],
+  '📚': ['📖', '🔖', '🗂️', '🧠'],
+  '🏃': ['⚡', '🏁', '🎯', '🔥'],
+  '📋': ['🗂️', '📌', '✅', '🗓️'],
+  '💡': ['⚡', '🌟', '🧠', '🔮'],
+  '🔍': ['🔎', '🕵️', '🧭', '📡'],
+  '✈️': ['🗺️', '🧳', '🌍', '🚂'],
+  '🍳': ['🍲', '🍕', '☕', '🍰'],
+  '🏋️': ['🏃', '🥇', '💪', '🧘'],
+  '🚗': ['🚙', '🛣️', '⛽', '🗺️'],
+  '🏠': ['🏡', '🛋️', '🔑', '🪴'],
+  '🐾': ['🐱', '🐶', '🦊', '🦉'],
+  '🌱': ['🌿', '🌳', '🌻', '🍃'],
+  '🎁': ['🎉', '🎈', '🎊', '🎂'],
+  '⚖️': ['📜', '🏛️', '📋', '🔍'],
+  '📐': ['📏', '🧮', '📊', '♾️'],
+  '🌌': ['🪐', '🚀', '🌟', '🔭'],
+};
+
 // Разнообразный нейтральный пул на крайний случай, когда ни одно правило не совпало
 const NEUTRAL_FALLBACK_EMOJIS = ['🧭', '🧩', '📌', '⚡', '🔮', '🗂️', '💎', '🛰️', '🪄', '🏷️'];
 
@@ -307,26 +366,36 @@ function hashString(input) {
 /**
  * Подбирает наиболее подходящий эмодзи локально (офлайн), оценивая название чата (главный вес),
  * контекст первого сообщения и имя проекта (дополнительный вес).
+ * Если передан непустой `avoidEmojis` (кнопка «Change Emoji»), выбирает следующий уместный вариант.
  */
-export function pickFallbackEmoji({ title = '', context = '', project = '', isRename = false } = {}) {
+export function pickFallbackEmoji({
+  title = '',
+  context = '',
+  project = '',
+  isRename = false,
+  avoidEmojis = [],
+} = {}) {
   const cleanTitle = String(title || '').trim();
   const cleanContext = String(context || '').trim();
   const cleanProject = String(project || '').trim();
 
-  // Если в самом названии уже есть валидный эмодзи — берём его
+  const avoidList = Array.isArray(avoidEmojis)
+    ? avoidEmojis.map((value) => extractSingleEmoji(value)).filter(Boolean)
+    : [];
+  const avoidSet = new Set(avoidList);
+
+  // Если в самом названии уже есть валидный эмодзи и пользователь не просит сменить именно его — берём его
   const embedded = extractSingleEmoji(cleanTitle);
-  if (embedded) {
+  if (embedded && !avoidSet.has(embedded)) {
     return embedded;
   }
-
-  let bestEmoji = '';
-  let bestScore = 0;
 
   // При переименовании новое название имеет повышенный приоритет над старым контекстом
   const titleMultiplier = isRename ? 3.5 : 2.5;
   const contextMultiplier = isRename ? 0.5 : 1.0;
   const projectMultiplier = isRename ? 0.35 : 0.65;
 
+  const matchedRules = [];
   for (let i = 0; i < SEMANTIC_RULES.length; i += 1) {
     const [emoji, weight, pattern] = SEMANTIC_RULES[i];
     let score = 0;
@@ -341,16 +410,55 @@ export function pickFallbackEmoji({ title = '', context = '', project = '', isRe
       score += weight * projectMultiplier;
     }
 
-    if (score > bestScore) {
-      bestScore = score;
-      bestEmoji = emoji;
+    if (score > 0) {
+      matchedRules.push({ emoji, score, index: i });
     }
   }
 
-  if (bestEmoji) {
-    return bestEmoji;
+  matchedRules.sort((first, second) => second.score - first.score || first.index - second.index);
+
+  // Обычный режим (без avoidEmojis): возвращаем ровно лучший совпадающий эмодзи
+  if (avoidSet.size === 0) {
+    if (matchedRules.length > 0) {
+      return matchedRules[0].emoji;
+    }
+    const seed = cleanTitle || cleanContext || cleanProject || 'chat';
+    return NEUTRAL_FALLBACK_EMOJIS[hashString(seed) % NEUTRAL_FALLBACK_EMOJIS.length];
+  }
+
+  // Режим «Change Emoji»: строим упорядоченный список тематических альтернатив без повторов
+  const candidates = [];
+  const seenCandidates = new Set();
+  const pushCandidate = (emoji) => {
+    if (emoji && !seenCandidates.has(emoji)) {
+      seenCandidates.add(emoji);
+      candidates.push(emoji);
+    }
+  };
+
+  for (const match of matchedRules) {
+    pushCandidate(match.emoji);
+    const alts = CATEGORY_ALTERNATIVES[match.emoji];
+    if (Array.isArray(alts)) {
+      for (const alt of alts) {
+        pushCandidate(alt);
+      }
+    }
   }
 
   const seed = cleanTitle || cleanContext || cleanProject || 'chat';
-  return NEUTRAL_FALLBACK_EMOJIS[hashString(seed) % NEUTRAL_FALLBACK_EMOJIS.length];
+  const baseOffset = hashString(seed) % NEUTRAL_FALLBACK_EMOJIS.length;
+  for (let step = 0; step < NEUTRAL_FALLBACK_EMOJIS.length; step += 1) {
+    pushCandidate(NEUTRAL_FALLBACK_EMOJIS[(baseOffset + step) % NEUTRAL_FALLBACK_EMOJIS.length]);
+  }
+
+  for (const candidate of candidates) {
+    if (!avoidSet.has(candidate)) {
+      return candidate;
+    }
+  }
+
+  // Если все кандидаты уже были перебраны — начинаем цикл заново, но избегаем последнего показанного
+  const lastShown = avoidList[avoidList.length - 1] || '';
+  return candidates.find((candidate) => candidate !== lastShown) || candidates[0] || '✨';
 }

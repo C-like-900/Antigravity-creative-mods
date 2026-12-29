@@ -1,8 +1,7 @@
 // ============================================================================
 // Emoji Chat — Персистентное хранилище кэша эмодзи чатов
 // Хранит сопоставление cascadeId -> { emoji, title, titleKey, source, updatedAt }
-// в ~/.gemini/antigravity/creative/data/emoji-chat.json через атомарную запись,
-// бережно сохраняя опциональную секцию локальной OAuth-конфигурации (`oauth`).
+// в ~/.gemini/antigravity/creative/data/emoji-chat.json через атомарную запись.
 // ============================================================================
 
 import fs from 'node:fs';
@@ -24,47 +23,6 @@ export function normalizeTitleKey(rawTitle) {
 }
 
 /**
- * Извлекает и санитизирует опциональный локальный блок `oauth` (`clientId` / `clientSecret`).
- */
-export function extractStoredOAuthConfig(rawParsed) {
-  if (!rawParsed || typeof rawParsed !== 'object' || Array.isArray(rawParsed)) {
-    return null;
-  }
-
-  const nested = rawParsed.oauth && typeof rawParsed.oauth === 'object' && !Array.isArray(rawParsed.oauth)
-    ? rawParsed.oauth
-    : null;
-
-  const clientId = String(
-    nested?.clientId ?? nested?.client_id ?? rawParsed.oauthClientId ?? '',
-  ).trim();
-  const clientSecret = String(
-    nested?.clientSecret ?? nested?.client_secret ?? rawParsed.oauthClientSecret ?? '',
-  ).trim();
-
-  if (!clientId && !clientSecret) {
-    return null;
-  }
-
-  return { clientId, clientSecret };
-}
-
-/**
- * Читает только опциональную секцию `oauth` из JSON-файла на диске (без изменения кэша).
- */
-export function readStoredOAuthConfig(filePath) {
-  try {
-    if (!filePath || !fs.existsSync(filePath)) {
-      return null;
-    }
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    return extractStoredOAuthConfig(parsed);
-  } catch {
-    return null;
-  }
-}
-
-/**
  * Создаёт пустую структуру хранилища кэша.
  */
 function createEmptyStore() {
@@ -75,7 +33,7 @@ function createEmptyStore() {
 }
 
 /**
- * Загружает кэш эмодзи из JSON-файла, очищая битые записи и сохраняя локальный блок `oauth`.
+ * Загружает кэш эмодзи из JSON-файла, очищая битые записи.
  */
 export function loadEmojiStore(filePath) {
   try {
@@ -108,17 +66,10 @@ export function loadEmojiStore(filePath) {
       };
     }
 
-    const result = {
+    return {
       version: STORE_VERSION,
       entries: cleanEntries,
     };
-
-    const storedOAuth = extractStoredOAuthConfig(parsed);
-    if (storedOAuth) {
-      result.oauth = storedOAuth;
-    }
-
-    return result;
   } catch {
     return createEmptyStore();
   }
@@ -142,8 +93,7 @@ function pruneExcessEntries(entries) {
 }
 
 /**
- * Атомарно сохраняет кэш эмодзи на диск (через временный файл + renameSync),
- * не затирая пользовательскую секцию `oauth` при её наличии.
+ * Атомарно сохраняет кэш эмодзи на диск (через временный файл + renameSync).
  */
 export function saveEmojiStore(filePath, storeData) {
   if (!filePath || !storeData || typeof storeData !== 'object') {
@@ -153,21 +103,10 @@ export function saveEmojiStore(filePath, storeData) {
   const prunedEntries = pruneExcessEntries(storeData.entries || {});
   storeData.entries = prunedEntries;
 
-  // Если пользователь вручную добавил или обновил блок `oauth` в файле на диске, сохраняем актуальную версию
-  const diskOAuth = readStoredOAuthConfig(filePath);
-  const preservedOAuth = diskOAuth || extractStoredOAuthConfig(storeData);
-
   const payload = {
     version: STORE_VERSION,
-    ...(preservedOAuth ? { oauth: preservedOAuth } : {}),
     entries: prunedEntries,
   };
-
-  if (preservedOAuth) {
-    storeData.oauth = preservedOAuth;
-  } else {
-    delete storeData.oauth;
-  }
 
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tempPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
