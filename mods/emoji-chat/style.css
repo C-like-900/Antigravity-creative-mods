@@ -1,0 +1,130 @@
+/* ==========================================================================
+   Emoji Chat — Стили префикса с автоматическим эмодзи и разделителем
+   Все правила строго ограничены html[data-ag-cr-mod-emoji-chat="1"] и не
+   используют селекторы хоста (0 конфликтов с Pixel Ember и другими темами).
+   ========================================================================== */
+
+html[data-ag-cr-mod-emoji-chat="1"] .ag-cr-ec-prefix {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  line-height: 1;
+  vertical-align: middle;
+  transition: opacity 160ms ease, transform 160ms ease;
+}
+
+html[data-ag-cr-mod-emoji-chat="1"] .ag-cr-ec-header-prefix {
+  margin-right: 6px;
+}
+
+/* Фиксированный квадратный слот компенсирует лишний правый sidebearing у Windows
+   Segoe UI Emoji (~18.5px при глифе 13.5px) и выравнивает всю колонку точек по вертикали */
+html[data-ag-cr-mod-emoji-chat="1"] .ag-cr-ec-emoji {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  flex: 0 0 15px;
+  overflow: visible;
+  font-size: 13.5px;
+  line-height: 1;
+  font-style: normal;
+  font-weight: 400;
+  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+  transform: translateY(-0.5px);
+}
+
+/* Симметричный зазор: 5.5px + ~0.75px микро-поля слота эмодзи = ~6.25px слева,
+   ровно как родительский gap 6px + ~0.25px микро-поля буквы справа */
+html[data-ag-cr-mod-emoji-chat="1"] .ag-cr-ec-sep {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-left: 5.5px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1;
+  color: currentColor;
+  opacity: 0.72;
+}
+
+html[data-ag-cr-mod-emoji-chat="1"] .ag-cr-ec-sep.ag-cr-ec-sep-dot {
+  width: 4px;
+  font-size: 14px;
+  text-align: center;
+}
+
+html[data-ag-cr-mod-emoji-chat="1"] .ag-cr-ec-sep.ag-cr-ec-sep-dim {
+  opacity: 0.44;
+}
+
+html[data-ag-cr-mod-emoji-chat="1"] .ag-cr-ec-sep.ag-cr-ec-sep-pipe {
+  width: 4px;
+  font-size: 12px;
+  font-weight: 400;
+  text-align: center;
+  transform: translateY(-0.5px);
+}
+
+html[data-ag-cr-mod-emoji-chat="1"] .ag-cr-ec-sep.ag-cr-ec-sep-pipe.ag-cr-ec-sep-dim {
+  opacity: 0.34;
+}
+
+html[data-ag-cr-mod-emoji-chat="1"] .ag-cr-ec-sep.ag-cr-ec-sep-dash {
+  font-size: 11px;
+}
+
+html[data-ag-cr-mod-emoji-chat="1"] .ag-cr-ec-sep.ag-cr-ec-sep-colon {
+  width: 4px;
+  margin-left: 5px;
+  font-size: 13px;
+  text-align: center;
+}
+
+html[data-ag-cr-mod-emoji-chat="1"] .ag-cr-ec-sep.ag-cr-ec-sep-space {
+  display: none;
+}
+
+/* Мягкое состояние переосмысления эмодзи после переименования чата */
+html[data-ag-cr-mod-emoji-chat="1"] .ag-cr-ec-prefix.ag-cr-ec-rethinking {
+  opacity: 0.45;
+  animation: agCrEcPulse 950ms ease-in-out infinite;
+}
+
+/* Лёгкий плавный акцент при появлении или смене эмодзи */
+html[data-ag-cr-mod-emoji-chat="1"] .ag-cr-ec-prefix.ag-cr-ec-pop .ag-cr-ec-emoji {
+  animation: agCrEcPop 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes agCrEcPulse {
+  0%, 100% {
+    opacity: 0.38;
+  }
+  50% {
+    opacity: 0.68;
+  }
+}
+
+@keyframes agCrEcPop {
+  0% {
+    opacity: 0.25;
+    transform: translateY(-0.5px) scale(0.76);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(-0.5px) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-ag-cr-mod-emoji-chat="1"] .ag-cr-ec-prefix,
+  html[data-ag-cr-mod-emoji-chat="1"] .ag-cr-ec-prefix.ag-cr-ec-rethinking,
+  html[data-ag-cr-mod-emoji-chat="1"] .ag-cr-ec-prefix.ag-cr-ec-pop .ag-cr-ec-emoji {
+    animation: none !important;
+    transition: none !important;
+  }
+}

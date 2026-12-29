@@ -1,0 +1,1114 @@
+// ============================================================================
+// Emoji Chat — Клиентский рендерер для Antigravity Creative
+//
+// Автоматически подбирает и отображает эмодзи через разделитель перед
+// названием каждого чата в левом сайдбаре и в шапке открытого диалога:
+// - не изменяет названия чатов в базе Antigravity (чистый UI-слой);
+// - синхронно (0 мс, до отрисовки кадра) вставляет кэшированные эмодзи при
+//   раскрытии "Show N More", сворачивании/разворачивании проектов и переключениях;
+// - фоново предпрогревает скрытые в Redux чаты, чтобы при раскрытии они уже были готовы;
+// - при переименовании скрывает префикс на время редактирования, а после
+//   сохранения нового названия автоматически переосмысляет эмодзи;
+// - при выключении мода бесследно удаляет все вставленные узлы.
+// ============================================================================
+
+// ============================================================================
+// 1. Чистое тестируемое ядро (проверяется также в изолированной Node VM)
+// ============================================================================
+
+function createEmojiChatCore() {
+  const FALLBACK_RETRY_COOLDOWN_MS = 5 * 60 * 1000;
+  const FAILED_REQUEST_COOLDOWN_MS = 30 * 1000;
+
+  const PLACEHOLDER_TITLE_RE =
+    /^(?:new\s+(?:conversation|chat)|untitled(?:\s+(?:conversation|chat))?|новый\s+(?:диалог|чат)|без\s+названия|generating\.{0,3}|loading\.{0,3}|\.{2,}|…+|新对话|新しい会話)$/i;
+
+  const SEPARATOR_SPECS = {
+    dot: { char: '·', className: 'ag-cr-ec-sep-dot' },
+    pipe: { char: '│', className: 'ag-cr-ec-sep-pipe' },
+    dash: { char: '—', className: 'ag-cr-ec-sep-dash' },
+    colon: { char: ':', className: 'ag-cr-ec-sep-colon' },
+    space: { char: '', className: 'ag-cr-ec-sep-space' },
+  };
+
+  /**
+   * Нормализует заголовок чата в стабильный ключ для отслеживания переименований.
+   */
+  function normalizeTitleKey(rawTitle) {
+    return String(rawTitle || '')
+      .normalize('NFKC')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+  }
+
+  /**
+   * Возвращает true, если строка является пустой или временной заглушкой нового чата,
+   * для которой ещё рано подбирать смысловой эмодзи.
+   */
+  function isPlaceholderTitle(rawTitle) {
+    const cleaned = String(rawTitle || '').replace(/\s+/g, ' ').trim();
+    if (!cleaned) {
+      return true;
+    }
+    return PLACEHOLDER_TITLE_RE.test(cleaned);
+  }
+
+  /**
+   * Возвращает символ и CSS-класс модификатора для выбранного стиля разделителя.
+   */
+  function getSeparatorSpec(separatorStyle) {
+    return SEPARATOR_SPECS[separatorStyle] || SEPARATOR_SPECS.dot;
+  }
+
+  /**
+   * Извлекает короткое имя проекта из file:// URI или файлового пути.
+   */
+  function extractProjectNameFromUri(rawUri) {
+    if (typeof rawUri !== 'string' || !rawUri.trim()) {
+      return '';
+    }
+    let decoded = rawUri.trim().replace(/^file:\/+/i, '');
+    try {
+      decoded = decodeURIComponent(decoded);
+    } catch {
+      // Игнорируем некорректную %-последовательность
+    }
+    decoded = decoded.replace(/\\/g, '/').replace(/\/+$/, '');
+    const parts = decoded.split('/').filter(Boolean);
+    return parts.length > 0 ? parts[parts.length - 1] : '';
+  }
+
+  /**
+   * Преобразует protobuf Timestamp (`{ seconds, nanos }`) или ISO-строку в epoch ms.
+   */
+  function readSummaryTimestampMs(rawTimestamp) {
+    if (!rawTimestamp) {
+      return 0;
+    }
+    if (typeof rawTimestamp === 'number' && Number.isFinite(rawTimestamp)) {
+      return rawTimestamp > 1e11 ? rawTimestamp : rawTimestamp * 1000;
+    }
+    if (typeof rawTimestamp === 'string') {
+      const parsed = Date.parse(rawTimestamp);
+      return Number.isFinite(parsed) ? parsed : 0;
+    }
+    if (typeof rawTimestamp === 'object' && rawTimestamp.seconds !== undefined) {
+      const sec = Number(rawTimestamp.seconds);
+      return Number.isFinite(sec) ? sec * 1000 : 0;
+    }
+    return 0;
+  }
+
+  /**
+   * Решает, нужно ли запросить подбор/переосмысление эмодзи на бэкенде.
+   * Возвращает `{ needed, isRename }`.
+   */
+  function evaluateResolutionNeed({
+    titleKey,
+    cachedEntry,
+    inFlightTitleKey,
+    lastFailedAtMs = 0,
+    nowMs = Date.now(),
+  }) {
+    if (!titleKey) {
+      return { needed: false, isRename: false };
+    }
+    if (inFlightTitleKey && inFlightTitleKey === titleKey) {
+      return { needed: false, isRename: false };
+    }
+
+    const isRename = Boolean(cachedEntry && cachedEntry.titleKey && cachedEntry.titleKey !== titleKey);
+    if (isRename) {
+      return { needed: true, isRename: true };
+    }
+
+    if (cachedEntry && cachedEntry.emoji && cachedEntry.titleKey === titleKey) {
+      if (cachedEntry.source === 'ai') {
+        return { needed: false, isRename: false };
+      }
+      const fallbackAgeMs = nowMs - Number(cachedEntry.cachedAtMs || 0);
+      if (fallbackAgeMs < FALLBACK_RETRY_COOLDOWN_MS) {
+        return { needed: false, isRename: false };
+      }
+    }
+
+    if (lastFailedAtMs > 0 && nowMs - lastFailedAtMs < FAILED_REQUEST_COOLDOWN_MS) {
+      return { needed: false, isRename: false };
+    }
+
+    return { needed: true, isRename: false };
+  }
+
+  /**
+   * Отбирает свежие не-архивные чаты из Redux summaries для проактивного предпрогрева кэша,
+   * чтобы скрытые за "Show N More" или в свёрнутых проектах чаты открывались уже с эмодзи.
+   */
+  function selectPrewarmCandidates(summaryMap, maxCount = 60) {
+    if (!summaryMap || typeof summaryMap !== 'object') {
+      return [];
+    }
+    const candidates = [];
+    const keys = Object.keys(summaryMap);
+
+    for (let i = 0; i < keys.length; i += 1) {
+      const cascadeId = keys[i];
+      const raw = summaryMap[cascadeId];
+      if (!raw || typeof raw !== 'object') {
+        continue;
+      }
+      const inner = raw.summary && typeof raw.summary === 'object' ? raw.summary : raw;
+      if (inner.annotations?.archived) {
+        continue;
+      }
+
+      const title = String(inner.annotations?.title || inner.summary || '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (isPlaceholderTitle(title)) {
+        continue;
+      }
+
+      let project = '';
+      if (Array.isArray(inner.workspaces)) {
+        for (let w = 0; w < inner.workspaces.length; w += 1) {
+          const uri = inner.workspaces[w]?.workspaceFolderAbsoluteUri || inner.workspaces[w]?.gitRootAbsoluteUri || '';
+          const extracted = extractProjectNameFromUri(uri);
+          if (extracted) {
+            project = extracted;
+            break;
+          }
+        }
+      }
+
+      const modifiedMs =
+        readSummaryTimestampMs(inner.lastModifiedTime) ||
+        readSummaryTimestampMs(inner.createdTime) ||
+        0;
+
+      candidates.push({
+        cascadeId,
+        title,
+        titleKey: normalizeTitleKey(title),
+        project,
+        modifiedMs,
+      });
+    }
+
+    candidates.sort((a, b) => b.modifiedMs - a.modifiedMs);
+    return candidates.slice(0, maxCount);
+  }
+
+  return {
+    FALLBACK_RETRY_COOLDOWN_MS,
+    FAILED_REQUEST_COOLDOWN_MS,
+    normalizeTitleKey,
+    isPlaceholderTitle,
+    getSeparatorSpec,
+    extractProjectNameFromUri,
+    readSummaryTimestampMs,
+    evaluateResolutionNeed,
+    selectPrewarmCandidates,
+  };
+}
+
+// ============================================================================
+// 2. Константы и состояние клиентского контроллера
+// ============================================================================
+
+const core = createEmojiChatCore();
+
+const PREFIX_ATTR = 'data-ag-cr-ec-prefix';
+const POP_CLASS = 'ag-cr-ec-pop';
+const RETHINKING_CLASS = 'ag-cr-ec-rethinking';
+
+const BATCH_DEBOUNCE_MS = 120;
+const SINGLE_CHAT_DEBOUNCE_MS = 45;
+const PERIODIC_SYNC_INTERVAL_MS = 1200;
+const PREWARM_INTERVAL_MS = 10_000;
+const PREWARM_MAX_CHATS = 60;
+const MAX_CLIENT_BATCH_SIZE = 12;
+const RPC_TIMEOUT_MS = 28_000;
+
+ctx.claim('sidebar:row-emoji');
+ctx.claim('header:chat-emoji');
+
+let settings = ctx.settings.all();
+let isDisposed = false;
+let isCacheLoaded = false;
+let isMutatingOwnDom = false;
+let isMicrotaskSyncQueued = false;
+
+// Кэш в памяти: cascadeId -> { emoji, titleKey, source, cachedAtMs }
+const emojiCache = new Map();
+// Очередь чатов на отправку в backend.resolveEmojis: cascadeId -> { cascadeId, title, titleKey, project, isRename, priority }
+const queuedItems = new Map();
+// Текущие выполняющиеся запросы: cascadeId -> titleKey
+const inFlightTitleKeys = new Map();
+// Метки временных ошибок RPC: `${cascadeId}::${titleKey}` -> timestampMs
+const failedRequests = new Map();
+
+let batchFlushTimerId = 0;
+let isBatchFlushRunning = false;
+let lastPrewarmAtMs = 0;
+let rafClickSyncId = 0;
+
+let observedSidebarEl = null;
+let sidebarObserver = null;
+let observedBreadcrumbEl = null;
+let breadcrumbObserver = null;
+
+// ============================================================================
+// 3. Чтение состояния Antigravity (Redux summaries, проект, режим Rename)
+// ============================================================================
+
+/**
+ * Возвращает ID чата, название которого пользователь редактирует прямо сейчас (или '').
+ */
+function getEditingCascadeId(reduxState) {
+  const editingId = reduxState?.conversation?.editingCascadeId;
+  return typeof editingId === 'string' ? editingId.trim() : '';
+}
+
+/**
+ * Возвращает запись сводки по ID чата из словаря `trajectorySummaries`.
+ */
+function getSummaryEntry(summaryMaps, cascadeId) {
+  if (!summaryMaps || !cascadeId) {
+    return null;
+  }
+  let raw = null;
+  if (summaryMaps.primary && Object.prototype.hasOwnProperty.call(summaryMaps.primary, cascadeId)) {
+    raw = summaryMaps.primary[cascadeId];
+  } else if (summaryMaps.fallback && Object.prototype.hasOwnProperty.call(summaryMaps.fallback, cascadeId)) {
+    raw = summaryMaps.fallback[cascadeId];
+  }
+  if (!raw || typeof raw !== 'object') {
+    return null;
+  }
+  return raw.summary && typeof raw.summary === 'object' ? raw.summary : raw;
+}
+
+/**
+ * Определяет читаемое имя проекта/воркспейса для чата (сначала из Redux, затем из заголовка секции сайдбара).
+ */
+function resolveProjectName(cascadeId, summary, rowElement) {
+  const workspaces = summary?.workspaces;
+  if (Array.isArray(workspaces)) {
+    for (let i = 0; i < workspaces.length; i += 1) {
+      const ws = workspaces[i];
+      const uri = ws?.workspaceFolderAbsoluteUri || ws?.gitRootAbsoluteUri || '';
+      const name = core.extractProjectNameFromUri(uri);
+      if (name) {
+        return name;
+      }
+    }
+  }
+
+  if (rowElement && rowElement.isConnected) {
+    let cursor = rowElement.parentElement;
+    let depth = 0;
+    while (cursor && depth < 7) {
+      const projectHeader = cursor.querySelector?.('[data-testid="project-header"][data-project-label]');
+      if (projectHeader && !projectHeader.contains(rowElement)) {
+        const label = String(projectHeader.getAttribute('data-project-label') || '').trim();
+        if (label) {
+          return label;
+        }
+      }
+      cursor = cursor.parentElement;
+      depth += 1;
+    }
+  }
+
+  return '';
+}
+
+/**
+ * Проверяет, редактируется ли сейчас название чата внутри указанного контейнера.
+ */
+function hasActiveInlineEditor(containerElement) {
+  if (!containerElement || !containerElement.isConnected) {
+    return false;
+  }
+  return Boolean(containerElement.querySelector('input, textarea, [contenteditable="true"]'));
+}
+
+// ============================================================================
+// 4. Поиск целевых DOM-узлов (строки сайдбара и шапка breadcrumb)
+// ============================================================================
+
+/**
+ * Находит `<span class="truncate ...">` с чистым текстом названия внутри строки сайдбара.
+ */
+function findSidebarRowTitleTarget(rowElement) {
+  if (!rowElement || !rowElement.isConnected) {
+    return null;
+  }
+  const spans = rowElement.querySelectorAll('span.truncate');
+  for (let i = 0; i < spans.length; i += 1) {
+    const candidate = spans[i];
+    if (
+      candidate.closest?.(`[${PREFIX_ATTR}="1"]`) ||
+      candidate.closest?.('.agy-row-actions, .agy-row-shortcut-badge, .agy-row-status')
+    ) {
+      continue;
+    }
+    return candidate;
+  }
+  return null;
+}
+
+/**
+ * Находит сегмент названия активного чата в верхней строке навигации (Breadcrumb).
+ */
+function findHeaderBreadcrumbTarget() {
+  const breadcrumbNav = document.querySelector('nav[aria-label="Breadcrumb"]');
+  if (!breadcrumbNav || !breadcrumbNav.isConnected) {
+    return null;
+  }
+
+  const segments = breadcrumbNav.querySelectorAll('[data-testid="breadcrumb-segment"]');
+  for (let i = segments.length - 1; i >= 0; i -= 1) {
+    const segment = segments[i];
+    if (!segment || !segment.isConnected) {
+      continue;
+    }
+    if (segment.tagName === 'A' && /project=/i.test(segment.getAttribute('href') || '')) {
+      continue;
+    }
+
+    const listItem = segment.closest('li') || segment.parentElement;
+    if (hasActiveInlineEditor(segment) || hasActiveInlineEditor(listItem)) {
+      return { segment, titleSpan: null, editing: true };
+    }
+
+    const titleSpan = segment.querySelector('span.truncate') || segment.querySelector('span:not([data-ag-cr-owned="1"])');
+    if (titleSpan && !titleSpan.closest?.(`[${PREFIX_ATTR}="1"]`)) {
+      return { segment, titleSpan, editing: false };
+    }
+  }
+
+  return null;
+}
+
+// ============================================================================
+// 5. Монтирование, обновление и снятие префикса эмодзи в DOM
+// ============================================================================
+
+/**
+ * Удаляет наш префикс эмодзи внутри указанного контейнера (если присутствует).
+ */
+function removePrefixIn(containerElement) {
+  if (!containerElement || !containerElement.isConnected) {
+    return;
+  }
+  const existing = containerElement.querySelectorAll(`[${PREFIX_ATTR}="1"]`);
+  if (existing.length === 0) {
+    return;
+  }
+  isMutatingOwnDom = true;
+  try {
+    for (let i = 0; i < existing.length; i += 1) {
+      existing[i].remove();
+    }
+  } finally {
+    isMutatingOwnDom = false;
+  }
+}
+
+/**
+ * Вставляет или обновляет префикс `<emoji> <separator>` прямо перед `titleSpan`,
+ * не затрагивая текст внутри `titleSpan` и не создавая лишних DOM-мутаций.
+ */
+function renderPrefixBeforeTitle(
+  titleSpan,
+  { cascadeId = '', emoji, isRethinking = false, isHeader = false, animatePop = false },
+) {
+  const parentEl = titleSpan?.parentElement;
+  if (!parentEl || !parentEl.isConnected) {
+    return;
+  }
+
+  if (!emoji) {
+    removePrefixIn(parentEl);
+    return;
+  }
+
+  const sepStyle = String(settings.separatorStyle || 'dot');
+  const sepSpec = core.getSeparatorSpec(sepStyle);
+  const isDim = settings.dimSeparator !== false;
+
+  let prefixEl = parentEl.querySelector(`:scope > [${PREFIX_ATTR}="1"]`);
+  let emojiEl = null;
+  let sepEl = null;
+
+  const expectedClass = [
+    'ag-cr-ec-prefix',
+    isHeader ? 'ag-cr-ec-header-prefix' : '',
+    isRethinking ? RETHINKING_CLASS : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const expectedSepClass = [
+    'ag-cr-ec-sep',
+    sepSpec.className,
+    isDim ? 'ag-cr-ec-sep-dim' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const sameCascade = !cascadeId || !prefixEl?.dataset?.ecCascadeId || prefixEl.dataset.ecCascadeId === cascadeId;
+  const emojiChanged = Boolean(sameCascade && prefixEl && prefixEl.dataset.ecEmoji && prefixEl.dataset.ecEmoji !== emoji);
+
+  if (
+    prefixEl &&
+    prefixEl.nextSibling === titleSpan &&
+    prefixEl.dataset.ecCascadeId === cascadeId &&
+    prefixEl.dataset.ecEmoji === emoji &&
+    prefixEl.dataset.ecSepStyle === sepStyle &&
+    prefixEl.dataset.ecSepDim === (isDim ? '1' : '0') &&
+    prefixEl.dataset.ecRethinking === (isRethinking ? '1' : '0') &&
+    prefixEl.dataset.ecHeader === (isHeader ? '1' : '0')
+  ) {
+    return;
+  }
+
+  isMutatingOwnDom = true;
+  try {
+    if (!prefixEl) {
+      prefixEl = document.createElement('span');
+      prefixEl.setAttribute(PREFIX_ATTR, '1');
+      prefixEl.setAttribute('data-ag-cr-owned', '1');
+      prefixEl.setAttribute('aria-hidden', 'true');
+
+      emojiEl = document.createElement('span');
+      emojiEl.className = 'ag-cr-ec-emoji';
+
+      sepEl = document.createElement('span');
+      prefixEl.appendChild(emojiEl);
+      prefixEl.appendChild(sepEl);
+    } else {
+      emojiEl = prefixEl.querySelector('.ag-cr-ec-emoji');
+      sepEl = prefixEl.querySelector('.ag-cr-ec-sep');
+      if (!emojiEl || !sepEl) {
+        prefixEl.textContent = '';
+        emojiEl = document.createElement('span');
+        emojiEl.className = 'ag-cr-ec-emoji';
+        sepEl = document.createElement('span');
+        prefixEl.appendChild(emojiEl);
+        prefixEl.appendChild(sepEl);
+      }
+    }
+
+    prefixEl.className = expectedClass;
+    emojiEl.textContent = emoji;
+    sepEl.className = expectedSepClass;
+    sepEl.textContent = sepSpec.char;
+
+    prefixEl.dataset.ecCascadeId = cascadeId;
+    prefixEl.dataset.ecEmoji = emoji;
+    prefixEl.dataset.ecSepStyle = sepStyle;
+    prefixEl.dataset.ecSepDim = isDim ? '1' : '0';
+    prefixEl.dataset.ecRethinking = isRethinking ? '1' : '0';
+    prefixEl.dataset.ecHeader = isHeader ? '1' : '0';
+
+    if (prefixEl.parentElement !== parentEl || prefixEl.nextSibling !== titleSpan) {
+      parentEl.insertBefore(prefixEl, titleSpan);
+    }
+
+    if ((animatePop || emojiChanged) && sameCascade && !isRethinking && !ctx.state.isMotionReduced()) {
+      prefixEl.classList.remove(POP_CLASS);
+      void prefixEl.offsetWidth;
+      prefixEl.classList.add(POP_CLASS);
+    }
+  } finally {
+    isMutatingOwnDom = false;
+  }
+}
+
+/**
+ * Полностью удаляет все вставленные префиксы мода со всей страницы (для teardown).
+ */
+function removeAllPrefixes() {
+  isMutatingOwnDom = true;
+  try {
+    document.querySelectorAll(`[${PREFIX_ATTR}="1"]`).forEach((element) => {
+      try {
+        element.remove();
+      } catch {
+        // Элемент мог быть уже отсоединён
+      }
+    });
+  } finally {
+    isMutatingOwnDom = false;
+  }
+}
+
+// ============================================================================
+// 6. Очередь батч-запросов к Node-бэкенду (создание, предпрогрев, переименование)
+// ============================================================================
+
+/**
+ * Ставит чат в очередь на подбор/переосмысление эмодзи и планирует отправку батча.
+ * priority: 3 = rename, 2 = видимый в DOM чат, 1 = фоновый предпрогрев скрытого чата.
+ */
+function enqueueChatResolution({ cascadeId, title, titleKey, project, isRename, priority = 2 }) {
+  const existing = queuedItems.get(cascadeId);
+  if (existing && existing.titleKey === titleKey) {
+    if (priority > existing.priority) {
+      existing.priority = priority;
+    }
+    return;
+  }
+  queuedItems.set(cascadeId, {
+    cascadeId,
+    title,
+    titleKey,
+    project: project || '',
+    isRename: Boolean(isRename),
+    priority: isRename ? 3 : priority,
+  });
+
+  if (batchFlushTimerId) {
+    if (isRename) {
+      window.clearTimeout(batchFlushTimerId);
+      batchFlushTimerId = 0;
+    } else {
+      return;
+    }
+  }
+
+  const delayMs = isRename || (priority >= 2 && queuedItems.size <= 3)
+    ? SINGLE_CHAT_DEBOUNCE_MS
+    : BATCH_DEBOUNCE_MS;
+  batchFlushTimerId = window.setTimeout(() => {
+    batchFlushTimerId = 0;
+    void flushResolutionQueue();
+  }, delayMs);
+}
+
+/**
+ * Отправляет накопленную очередь чатов на бэкенд батчами (с приоритетом ренеймов и видимых чатов).
+ */
+async function flushResolutionQueue() {
+  if (isDisposed || isBatchFlushRunning || queuedItems.size === 0) {
+    return;
+  }
+
+  isBatchFlushRunning = true;
+  try {
+    while (!isDisposed && queuedItems.size > 0) {
+      const allPending = Array.from(queuedItems.values());
+      allPending.sort((first, second) => second.priority - first.priority);
+      const chunk = allPending.slice(0, MAX_CLIENT_BATCH_SIZE);
+
+      for (const item of chunk) {
+        queuedItems.delete(item.cascadeId);
+        inFlightTitleKeys.set(item.cascadeId, item.titleKey);
+      }
+
+      syncAllDom(null);
+
+      const updatedIds = new Set();
+      try {
+        const response = await ctx.rpc.call(
+          'resolveEmojis',
+          {
+            items: chunk.map((item) => ({
+              cascadeId: item.cascadeId,
+              title: item.title,
+              project: item.project,
+            })),
+          },
+          RPC_TIMEOUT_MS,
+        );
+
+        if (isDisposed) {
+          return;
+        }
+
+        const resolvedMap = response?.entries && typeof response.entries === 'object' ? response.entries : {};
+        const nowMs = Date.now();
+
+        for (const item of chunk) {
+          if (inFlightTitleKeys.get(item.cascadeId) === item.titleKey) {
+            inFlightTitleKeys.delete(item.cascadeId);
+          }
+
+          const entry = resolvedMap[item.cascadeId];
+          if (entry && typeof entry.emoji === 'string' && entry.emoji) {
+            emojiCache.set(item.cascadeId, {
+              emoji: entry.emoji,
+              titleKey: entry.titleKey || item.titleKey,
+              source: entry.source === 'ai' ? 'ai' : 'fallback',
+              cachedAtMs: Number(entry.updatedAt) || nowMs,
+            });
+            failedRequests.delete(`${item.cascadeId}::${item.titleKey}`);
+            updatedIds.add(item.cascadeId);
+          } else {
+            failedRequests.set(`${item.cascadeId}::${item.titleKey}`, nowMs);
+          }
+        }
+      } catch {
+        const nowMs = Date.now();
+        for (const item of chunk) {
+          if (inFlightTitleKeys.get(item.cascadeId) === item.titleKey) {
+            inFlightTitleKeys.delete(item.cascadeId);
+          }
+          failedRequests.set(`${item.cascadeId}::${item.titleKey}`, nowMs);
+        }
+        break;
+      }
+
+      syncAllDom(updatedIds.size > 0 ? updatedIds : null);
+    }
+  } finally {
+    isBatchFlushRunning = false;
+    if (!isDisposed && queuedItems.size > 0 && !batchFlushTimerId) {
+      batchFlushTimerId = window.setTimeout(() => {
+        batchFlushTimerId = 0;
+        void flushResolutionQueue();
+      }, BATCH_DEBOUNCE_MS);
+    }
+  }
+}
+
+/**
+ * Проактивно ставит в фоновую очередь чаты из Redux `trajectorySummaries`, которых нет в кэше
+ * (включая скрытые за кнопкой "Show N More" и внутри свёрнутых проектов),
+ * чтобы при их раскрытии эмодзи вставлялись синхронно за 0 мс.
+ */
+function prewarmHiddenSummaries(summaryMaps, nowMs) {
+  if (!isCacheLoaded || !summaryMaps) {
+    return;
+  }
+  if (nowMs - lastPrewarmAtMs < PREWARM_INTERVAL_MS) {
+    return;
+  }
+  lastPrewarmAtMs = nowMs;
+
+  const primaryMap = summaryMaps.primary || summaryMaps.fallback;
+  const candidates = core.selectPrewarmCandidates(primaryMap, PREWARM_MAX_CHATS);
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    const candidate = candidates[i];
+    const cached = emojiCache.get(candidate.cascadeId) || null;
+    const inFlightKey = inFlightTitleKeys.get(candidate.cascadeId) || '';
+    const failedAtMs = failedRequests.get(`${candidate.cascadeId}::${candidate.titleKey}`) || 0;
+
+    const decision = core.evaluateResolutionNeed({
+      titleKey: candidate.titleKey,
+      cachedEntry: cached,
+      inFlightTitleKey: inFlightKey,
+      lastFailedAtMs: failedAtMs,
+      nowMs,
+    });
+
+    if (decision.needed) {
+      enqueueChatResolution({
+        cascadeId: candidate.cascadeId,
+        title: candidate.title,
+        titleKey: candidate.titleKey,
+        project: candidate.project,
+        isRename: decision.isRename,
+        priority: decision.isRename ? 3 : 1,
+      });
+    }
+  }
+}
+
+// ============================================================================
+// 7. Главный цикл синхронизации сайдбара и шапки чата
+// ============================================================================
+
+/**
+ * Синхронизирует префикс эмодзи для одной строки списка чатов.
+ */
+function syncSidebarRow(rowElement, { editingCascadeId, summaryMaps, nowMs, animatedCascadeIds }) {
+  const cascadeId = String(rowElement.getAttribute('data-cascade-id') || '').trim();
+  if (!cascadeId) {
+    return;
+  }
+
+  // На время переименования убираем наш префикс — поле ввода должно оставаться чистым
+  if (editingCascadeId === cascadeId || hasActiveInlineEditor(rowElement)) {
+    removePrefixIn(rowElement);
+    return;
+  }
+
+  const titleSpan = findSidebarRowTitleTarget(rowElement);
+  if (!titleSpan) {
+    return;
+  }
+
+  const rawTitle = String(titleSpan.textContent || '').replace(/\s+/g, ' ').trim();
+  if (core.isPlaceholderTitle(rawTitle)) {
+    removePrefixIn(titleSpan.parentElement);
+    return;
+  }
+
+  const titleKey = core.normalizeTitleKey(rawTitle);
+  const cached = emojiCache.get(cascadeId) || null;
+  const inFlightKey = inFlightTitleKeys.get(cascadeId) || '';
+  const failedAtMs = failedRequests.get(`${cascadeId}::${titleKey}`) || 0;
+
+  if (isCacheLoaded) {
+    const decision = core.evaluateResolutionNeed({
+      titleKey,
+      cachedEntry: cached,
+      inFlightTitleKey: inFlightKey,
+      lastFailedAtMs: failedAtMs,
+      nowMs,
+    });
+
+    if (decision.needed) {
+      const summary = getSummaryEntry(summaryMaps, cascadeId);
+      const project = resolveProjectName(cascadeId, summary, rowElement);
+      enqueueChatResolution({
+        cascadeId,
+        title: rawTitle,
+        titleKey,
+        project,
+        isRename: decision.isRename,
+        priority: decision.isRename ? 3 : 2,
+      });
+    }
+  }
+
+  const isRethinking = Boolean(
+    cached &&
+      cached.titleKey !== titleKey &&
+      (inFlightKey === titleKey || queuedItems.get(cascadeId)?.titleKey === titleKey),
+  );
+
+  if (cached && cached.emoji) {
+    renderPrefixBeforeTitle(titleSpan, {
+      cascadeId,
+      emoji: cached.emoji,
+      isRethinking,
+      isHeader: false,
+      animatePop: Boolean(animatedCascadeIds && animatedCascadeIds.has(cascadeId)),
+    });
+  } else {
+    removePrefixIn(titleSpan.parentElement);
+  }
+}
+
+/**
+ * Синхронизирует префикс эмодзи для названия активного чата в шапке (breadcrumb).
+ */
+function syncHeaderBreadcrumb({ activeCascadeId, editingCascadeId, summaryMaps, nowMs, animatedCascadeIds }) {
+  const breadcrumbNav = document.querySelector('nav[aria-label="Breadcrumb"]');
+  if (!breadcrumbNav || !breadcrumbNav.isConnected) {
+    return;
+  }
+
+  if (settings.showInHeader === false || !activeCascadeId) {
+    removePrefixIn(breadcrumbNav);
+    return;
+  }
+
+  const target = findHeaderBreadcrumbTarget();
+  if (!target || target.editing || editingCascadeId === activeCascadeId || !target.titleSpan) {
+    removePrefixIn(breadcrumbNav);
+    return;
+  }
+
+  const rawTitle = String(target.titleSpan.textContent || '').replace(/\s+/g, ' ').trim();
+  if (core.isPlaceholderTitle(rawTitle)) {
+    removePrefixIn(target.segment);
+    return;
+  }
+
+  const titleKey = core.normalizeTitleKey(rawTitle);
+  const summary = getSummaryEntry(summaryMaps, activeCascadeId);
+  const reduxTitle = String(summary?.annotations?.title || summary?.summary || '').replace(/\s+/g, ' ').trim();
+  const reduxTitleKey = core.normalizeTitleKey(reduxTitle);
+
+  // Защита от 1-кадровой гонки при переключении чата
+  if (reduxTitleKey && reduxTitleKey !== titleKey) {
+    removePrefixIn(target.segment);
+    return;
+  }
+
+  const cached = emojiCache.get(activeCascadeId) || null;
+  const inFlightKey = inFlightTitleKeys.get(activeCascadeId) || '';
+  const failedAtMs = failedRequests.get(`${activeCascadeId}::${titleKey}`) || 0;
+
+  if (isCacheLoaded) {
+    const decision = core.evaluateResolutionNeed({
+      titleKey,
+      cachedEntry: cached,
+      inFlightTitleKey: inFlightKey,
+      lastFailedAtMs: failedAtMs,
+      nowMs,
+    });
+
+    if (decision.needed) {
+      const project = resolveProjectName(activeCascadeId, summary, null);
+      enqueueChatResolution({
+        cascadeId: activeCascadeId,
+        title: rawTitle,
+        titleKey,
+        project,
+        isRename: decision.isRename,
+        priority: decision.isRename ? 3 : 2,
+      });
+    }
+  }
+
+  const isRethinking = Boolean(
+    cached &&
+      cached.titleKey !== titleKey &&
+      (inFlightKey === titleKey || queuedItems.get(activeCascadeId)?.titleKey === titleKey),
+  );
+
+  if (cached && cached.emoji) {
+    renderPrefixBeforeTitle(target.titleSpan, {
+      cascadeId: activeCascadeId,
+      emoji: cached.emoji,
+      isRethinking,
+      isHeader: true,
+      animatePop: Boolean(animatedCascadeIds && animatedCascadeIds.has(activeCascadeId)),
+    });
+  } else {
+    removePrefixIn(target.segment);
+  }
+}
+
+/**
+ * Перепривязывает MutationObserver к актуальному сайдбару и верхней навигации (если React их пересоздал).
+ */
+function ensureDomObservers() {
+  const sidebarEl = ctx.dom.findSidebar();
+  if (sidebarEl && sidebarEl !== observedSidebarEl) {
+    try {
+      sidebarObserver?.disconnect?.();
+    } catch {
+      // Игнорируем ошибку отключения старого обсервера
+    }
+    observedSidebarEl = sidebarEl;
+    sidebarObserver = ctx.observeMutation(
+      sidebarEl,
+      handleObservedMutations,
+      {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: ['data-cascade-id'],
+      },
+    );
+  }
+
+  const breadcrumbNav = document.querySelector('nav[aria-label="Breadcrumb"]');
+  const headerContainer = breadcrumbNav?.parentElement || breadcrumbNav || null;
+  if (headerContainer && headerContainer !== observedBreadcrumbEl) {
+    try {
+      breadcrumbObserver?.disconnect?.();
+    } catch {
+      // Игнорируем ошибку отключения старого обсервера
+    }
+    observedBreadcrumbEl = headerContainer;
+    breadcrumbObserver = ctx.observeMutation(
+      headerContainer,
+      handleObservedMutations,
+      { childList: true, subtree: true, characterData: true },
+    );
+  }
+}
+
+/**
+ * Проверяет, касается ли список DOM-мутаций только наших собственных элементов префикса.
+ */
+function isOnlyOwnDomMutation(mutations) {
+  if (!Array.isArray(mutations) || mutations.length === 0) {
+    return true;
+  }
+  for (let i = 0; i < mutations.length; i += 1) {
+    const mutation = mutations[i];
+    const target = mutation.target;
+    const targetEl = target?.nodeType === 1 ? target : target?.parentElement;
+    if (targetEl?.closest?.(`[${PREFIX_ATTR}="1"]`)) {
+      continue;
+    }
+    if (mutation.type === 'childList') {
+      let hasForeignNode = false;
+      for (const node of mutation.addedNodes) {
+        if (!(node?.nodeType === 1 && node.hasAttribute?.(PREFIX_ATTR))) {
+          hasForeignNode = true;
+          break;
+        }
+      }
+      if (!hasForeignNode) {
+        for (const node of mutation.removedNodes) {
+          if (!(node?.nodeType === 1 && node.hasAttribute?.(PREFIX_ATTR))) {
+            hasForeignNode = true;
+            break;
+          }
+        }
+      }
+      if (!hasForeignNode) {
+        continue;
+      }
+    }
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Синхронная (микротасковая, 0 мс до paint) реакция на любые мутации в сайдбаре и шапке.
+ * Гарантирует мгновенное появление кэшированных эмодзи при "Show N More", раскрытии проектов,
+ * переключении чатов, закреплении и переименовании без единого кадра голого текста.
+ */
+function scheduleMicrotaskSync() {
+  if (isDisposed || isMicrotaskSyncQueued) {
+    return;
+  }
+  isMicrotaskSyncQueued = true;
+  queueMicrotask(() => {
+    isMicrotaskSyncQueued = false;
+    if (!isDisposed) {
+      syncAllDom(null);
+    }
+  });
+}
+
+function handleObservedMutations(mutations) {
+  if (isDisposed || isMutatingOwnDom || isOnlyOwnDomMutation(mutations)) {
+    return;
+  }
+  // Вставляем эмодзи сразу в текущем микротаске MutationObserver (ДО отрисовки кадра браузером!)
+  syncAllDom(null);
+}
+
+/**
+ * Полный проход синхронизации всех видимых строк сайдбара и шапки активного чата.
+ */
+function syncAllDom(animatedCascadeIds = null) {
+  if (isDisposed) {
+    return;
+  }
+
+  ensureDomObservers();
+
+  const reduxState = ctx.state.getReduxState();
+  const editingCascadeId = getEditingCascadeId(reduxState);
+  const summaryMaps = ctx.state.getTrajectorySummaries();
+  const activeCascadeId = ctx.state.getActiveConversationId();
+  const nowMs = Date.now();
+
+  const rowElements = document.querySelectorAll(
+    '[data-testid="conversation-row-sidebar"], [data-testid="conversation-row"]',
+  );
+  for (let i = 0; i < rowElements.length; i += 1) {
+    syncSidebarRow(rowElements[i], { editingCascadeId, summaryMaps, nowMs, animatedCascadeIds });
+  }
+
+  syncHeaderBreadcrumb({ activeCascadeId, editingCascadeId, summaryMaps, nowMs, animatedCascadeIds });
+  prewarmHiddenSummaries(summaryMaps, nowMs);
+}
+
+// ============================================================================
+// 8. Жизненный цикл мода: первичная загрузка кэша, события, настройки и teardown
+// ============================================================================
+
+async function bootstrapCacheAndSync() {
+  // Привязываем обсерверы сразу, не дожидаясь ответа getCache
+  ensureDomObservers();
+  try {
+    const response = await ctx.rpc.call('getCache', {}, 8000);
+    if (isDisposed) {
+      return;
+    }
+    const entries = response?.entries && typeof response.entries === 'object' ? response.entries : {};
+    for (const [cascadeId, entry] of Object.entries(entries)) {
+      if (entry && typeof entry.emoji === 'string' && entry.emoji && entry.titleKey) {
+        emojiCache.set(cascadeId, {
+          emoji: entry.emoji,
+          titleKey: entry.titleKey,
+          source: entry.source === 'ai' ? 'ai' : 'fallback',
+          cachedAtMs: Number(entry.updatedAt) || 0,
+        });
+      }
+    }
+  } catch {
+    // Даже если первичный getCache временно не удался, разрешаем живое разрешение при следующем тике
+  } finally {
+    if (!isDisposed) {
+      isCacheLoaded = true;
+      lastPrewarmAtMs = 0;
+      syncAllDom(null);
+    }
+  }
+}
+
+// Мгновенная страховка при кликах по элементам сайдбара ("Show More", проекты, фильтры, меню)
+ctx.addEventListener(
+  document,
+  'click',
+  (event) => {
+    if (isDisposed) {
+      return;
+    }
+    const target = event.target;
+    if (observedSidebarEl && target instanceof Node && observedSidebarEl.contains(target)) {
+      scheduleMicrotaskSync();
+      if (!rafClickSyncId) {
+        rafClickSyncId = window.requestAnimationFrame(() => {
+          rafClickSyncId = 0;
+          if (!isDisposed) {
+            syncAllDom(null);
+          }
+        });
+      }
+    }
+  },
+  { capture: true, passive: true },
+);
+
+ctx.settings.onChange((nextSettings) => {
+  settings = { ...nextSettings };
+  syncAllDom(null);
+});
+
+ctx.setInterval(() => {
+  if (isDisposed || document.hidden) {
+    return;
+  }
+  syncAllDom(null);
+}, PERIODIC_SYNC_INTERVAL_MS);
+
+ctx.onDispose(() => {
+  isDisposed = true;
+  if (batchFlushTimerId) {
+    window.clearTimeout(batchFlushTimerId);
+    batchFlushTimerId = 0;
+  }
+  if (rafClickSyncId) {
+    window.cancelAnimationFrame(rafClickSyncId);
+    rafClickSyncId = 0;
+  }
+  try {
+    sidebarObserver?.disconnect?.();
+  } catch {
+    // Игнорируем ошибку отключения
+  }
+  sidebarObserver = null;
+  observedSidebarEl = null;
+  try {
+    breadcrumbObserver?.disconnect?.();
+  } catch {
+    // Игнорируем ошибку отключения
+  }
+  breadcrumbObserver = null;
+  observedBreadcrumbEl = null;
+  queuedItems.clear();
+  inFlightTitleKeys.clear();
+  removeAllPrefixes();
+});
+
+void bootstrapCacheAndSync();

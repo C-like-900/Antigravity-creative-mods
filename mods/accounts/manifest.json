@@ -1,0 +1,124 @@
+{
+  "id": "accounts",
+  "name": "Accounts",
+  "version": "2.1.0",
+  "description": "Автономный менеджер аккаунтов Antigravity: просмотр 5h и недельных квот Gemini/Claude, Google OAuth, переключение аккаунтов и подробные квоты по моделям (0 токенов контекста).",
+  "author": "Antigravity Creative",
+  "icon": "icon.svg",
+  "iconFit": "cover",
+  "defaultEnabled": true,
+  "claims": [
+    "sidebar-page:accounts"
+  ],
+  "entry": {
+    "renderer": "renderer.js",
+    "backend": "backend.mjs"
+  },
+  "settings": [
+    {
+      "type": "section",
+      "label": "Основные",
+      "description": "Навигация и поведение дашборда аккаунтов."
+    },
+    {
+      "key": "lang",
+      "type": "segmented",
+      "label": "Язык интерфейса",
+      "default": "ru",
+      "options": [
+        { "value": "ru", "label": "Русский" },
+        { "value": "en", "label": "English" }
+      ]
+    },
+    {
+      "key": "sidebarLabel",
+      "type": "text",
+      "label": "Название в сайдбаре",
+      "description": "Текст кнопки в левом меню под Plugins.",
+      "default": "Accounts",
+      "placeholder": "Accounts"
+    },
+    {
+      "key": "defaultSort",
+      "type": "select",
+      "label": "Сортировка по умолчанию",
+      "default": "current",
+      "options": [
+        { "value": "current", "label": "Текущий сначала" },
+        { "value": "gemini5h", "label": "Gemini 5h ↓" },
+        { "value": "geminiW", "label": "Gemini Неделя ↓" },
+        { "value": "claudeW", "label": "Claude Неделя ↓" },
+        { "value": "email", "label": "Email A–Z" }
+      ]
+    },
+    {
+      "type": "section",
+      "label": "Автоматизация и переключение"
+    },
+    {
+      "key": "autoRefresh",
+      "type": "toggle",
+      "label": "Тихое автообновление квот",
+      "description": "Автоматически обновлять квоты при открытии вкладки и пока она открыта.",
+      "default": true
+    },
+    {
+      "key": "autoRefreshSeconds",
+      "type": "slider",
+      "label": "Интервал автообновления",
+      "description": "Как часто тихо запрашивать актуальные лимиты (от 10 до 300 сек).",
+      "min": 10,
+      "max": 300,
+      "step": 5,
+      "unit": " сек",
+      "default": 300,
+      "visibleWhen": { "key": "autoRefresh", "equals": true }
+    },
+    {
+      "key": "restartAfterSwitch",
+      "type": "toggle",
+      "label": "Авто-перезапуск при смене аккаунта",
+      "description": "Если включено — сразу переключает аккаунт и перезапускает Antigravity без подтверждения. Если выключено — открывает окно с вопросом о перезапуске.",
+      "default": false
+    },
+    {
+      "type": "section",
+      "label": "Google OAuth",
+      "description": "Локальные Client ID и Client Secret для входа и обновления токенов (хранятся зашифрованно и не попадают в код мода)."
+    },
+    {
+      "key": "configureOAuth",
+      "type": "button",
+      "label": "OAuth Client ID и Client Secret",
+      "description": "Проверить статус, задать или сбросить локальные учётные данные Google OAuth.",
+      "buttonLabel": "Настроить OAuth"
+    },
+    {
+      "type": "section",
+      "label": "Оформление и действия"
+    },
+    {
+      "key": "themePreset",
+      "type": "select",
+      "label": "Тема страницы",
+      "description": "«Авто» мгновенно подстраивается под активную тему Antigravity и Pixel Ember.",
+      "default": "auto",
+      "options": [
+        { "value": "auto", "label": "Авто (тема Antigravity)" },
+        { "value": "ember", "label": "Янтарь (Ember)" },
+        { "value": "neutral", "label": "Нейтральный тёмный" },
+        { "value": "light", "label": "Светлый" },
+        { "value": "ocean", "label": "Океан" },
+        { "value": "emerald", "label": "Изумруд" },
+        { "value": "amethyst", "label": "Аметист" }
+      ]
+    },
+    {
+      "key": "refreshNow",
+      "type": "button",
+      "label": "Принудительно обновить квоты",
+      "description": "Запросить актуальные лимиты всех сохранённых аккаунтов прямо сейчас.",
+      "buttonLabel": "Обновить все"
+    }
+  ]
+}

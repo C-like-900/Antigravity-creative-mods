@@ -1,0 +1,86 @@
+{
+  "id": "emoji-chat",
+  "name": "Emoji Chat",
+  "version": "1.1.0",
+  "author": "Antigravity Creative",
+  "description": "Автоматически подбирает подходящий эмодзи по контексту чата и показывает его через аккуратный разделитель перед названием в сайдбаре и шапке. Мгновенно переосмысляет эмодзи при переименовании чата — без ручной настройки эмодзи и без изменения базы чатов.",
+  "icon": "icon.svg",
+  "iconFit": "cover",
+  "defaultEnabled": true,
+  "claims": [
+    "sidebar:row-emoji",
+    "header:chat-emoji"
+  ],
+  "relations": [
+    {
+      "mod": "accounts",
+      "type": "integrates",
+      "reason": "Переиспользует свежий OAuth access_token активного аккаунта для AI-подбора эмодзи без дублирования OAuth-настроек."
+    }
+  ],
+  "entry": {
+    "renderer": "renderer.js",
+    "style": "style.css",
+    "backend": "backend.mjs"
+  },
+  "settings": [
+    {
+      "type": "section",
+      "label": "Оформление разделителя",
+      "description": "Эмодзи подбирается и переосмысляется автоматически по контексту чата. Здесь настраивается только разделитель и отображение."
+    },
+    {
+      "key": "separatorStyle",
+      "type": "segmented",
+      "label": "Знак-разделитель",
+      "description": "Разделитель между автоматическим эмодзи и названием чата.",
+      "default": "dot",
+      "options": [
+        { "value": "dot", "label": "· Точка" },
+        { "value": "pipe", "label": "│ Черта" },
+        { "value": "dash", "label": "— Тире" },
+        { "value": "colon", "label": ": Двоеточие" },
+        { "value": "space", "label": "Пробел" }
+      ]
+    },
+    {
+      "key": "dimSeparator",
+      "type": "toggle",
+      "label": "Приглушённый разделитель",
+      "description": "Делает знак-разделитель мягче по контрасту, чтобы не отвлекать от названия чата.",
+      "default": true,
+      "visibleWhen": {
+        "key": "separatorStyle",
+        "in": ["dot", "pipe", "dash", "colon"]
+      }
+    },
+    {
+      "key": "showInHeader",
+      "type": "toggle",
+      "label": "Показывать в шапке чата",
+      "description": "Отображать автоматический эмодзи также рядом с названием активного чата в верхней строке навигации.",
+      "default": true
+    },
+    {
+      "type": "section",
+      "label": "AI-авторизация (опционально)",
+      "description": "При активной сессии Antigravity или установленном моде Accounts эти поля не обязательны. Нужны только для самостоятельного обновления истёкшего токена без Accounts — иначе тихо работает встроенный офлайн-подбор."
+    },
+    {
+      "key": "oauthClientId",
+      "type": "text",
+      "label": "OAuth Client ID",
+      "description": "Опционально. Можно также указать в data/emoji-chat.json или переменной AG_CREATIVE_OAUTH_CLIENT_ID.",
+      "default": "",
+      "placeholder": "Необязательно"
+    },
+    {
+      "key": "oauthClientSecret",
+      "type": "text",
+      "label": "OAuth Client Secret",
+      "description": "Опционально. Хранится только локально и не попадает в логи. Можно также задать через AG_CREATIVE_OAUTH_CLIENT_SECRET.",
+      "default": "",
+      "placeholder": "Необязательно"
+    }
+  ]
+}
