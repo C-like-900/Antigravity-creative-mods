@@ -1,0 +1,93 @@
+{
+  "id": "pixel-ember",
+  "name": "Pixel Ember",
+  "version": "2.0.0",
+  "author": "Antigravity Creative",
+  "description": "Живая пиксельная тема с физикой огня, искрами, умным сплит-режимом и горящими/перегорающими/тлеющими чатами в сайдбаре.",
+  "icon": "icon.svg",
+  "iconFit": "cover",
+  "defaultEnabled": true,
+  "claims": [
+    "theme:global",
+    "stage:background",
+    "sidebar:row-fx",
+    "turn-rail:backing"
+  ],
+  "entry": {
+    "renderer": "renderer.js",
+    "style": "style.css"
+  },
+  "settings": [
+    {
+      "type": "section",
+      "label": "Производительность",
+      "description": "Размер пикселя и частота кадров Web Worker-движка."
+    },
+    {
+      "key": "pixelSize",
+      "type": "segmented",
+      "label": "Размер пикселя фона",
+      "description": "Размер ячейки пиксельного пламени в чате и на Home.",
+      "default": 12,
+      "options": [
+        { "value": 8, "label": "8 px" },
+        { "value": 12, "label": "12 px" },
+        { "value": 16, "label": "16 px" }
+      ]
+    },
+    {
+      "key": "fpsLimit",
+      "type": "select",
+      "label": "Частота кадров",
+      "description": "От экономичных 16 FPS до 240 FPS или синхронизации с герцовкой монитора.",
+      "default": 24,
+      "options": [
+        { "value": 0, "label": "Авто (герцовка монитора)" },
+        { "value": 16, "label": "16 FPS" },
+        { "value": 24, "label": "24 FPS" },
+        { "value": 30, "label": "30 FPS" },
+        { "value": 60, "label": "60 FPS" },
+        { "value": 120, "label": "120 FPS" },
+        { "value": 144, "label": "144 FPS" },
+        { "value": 240, "label": "240 FPS" }
+      ]
+    },
+    {
+      "key": "backgroundMode",
+      "type": "segmented",
+      "label": "Огонь в фоне",
+      "description": "Снижение нагрузки на GPU, когда окно Antigravity не в фокусе или перекрыто другим приложением.",
+      "default": "eco",
+      "options": [
+        { "value": "eco", "label": "9 FPS" },
+        { "value": "pause", "label": "Пауза" },
+        { "value": "full", "label": "Не снижать" }
+      ]
+    },
+    {
+      "type": "section",
+      "label": "Эффекты огня"
+    },
+    {
+      "key": "chatFireEnabled",
+      "type": "toggle",
+      "label": "Огонь по бокам чата",
+      "description": "Живое пламя вдоль левого и правого края окна диалога.",
+      "default": true
+    },
+    {
+      "key": "sidebarFireEnabled",
+      "type": "toggle",
+      "label": "Огонь вокруг активных чатов",
+      "description": "Пламя вокруг выполняющихся задач, перегорание при завершении и тлеющие угли в сайдбаре.",
+      "default": true
+    },
+    {
+      "key": "overheatEnabled",
+      "type": "toggle",
+      "label": "Перегрев",
+      "description": "В простое огонь всегда базовый, а при работе разгорается по мощности модели — на XHigh добавляет фиолетовый оттенок перегрева по краям пламени.",
+      "default": true
+    }
+  ]
+}

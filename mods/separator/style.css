@@ -1,0 +1,521 @@
+/* ============================================================================
+   Separator — стили раздельных кнопок модели, планировщика и уровня мышления
+   ============================================================================
+   Назначение:
+     Оформление независимых нативных кнопок-пилюль и выпадающих меню слева
+     в панели композера в 100% нативной стилистике Antigravity:
+     - Обычная модель: [Модель ⌄] [Уровень мышления ⌄]
+     - Orchestrator:   [Orchestrator ⌄] [Планировщик ⌄] [Уровень мышления ⌄]
+   Совместимость:
+     Читает только нативные CSS-токены Antigravity (`--glass`, `--glass-border`,
+     `--glass-shadow`, `--glass-highlight`, `--popover`, `--card`, `--border`,
+     `--secondary`, `--secondary-foreground`, `--foreground`, `--muted-foreground`,
+     `--error`, `--primary`, `--text-sm`, `--text-xs`, `--nux-radius-pill`),
+     не содержит хостовых селекторов `[data-testid]` и не переопределяет токены
+     темы — 0 конфликтов со всеми темами и модами.
+   ============================================================================ */
+
+/* ============================================================================
+   1. Скрытие суффикса подменю внутри нативной кнопки модели
+   ============================================================================ */
+
+/* Скрываем только визуальный <span class="opacity-70"> (уровень размышления
+   или планировщик Orchestrator), оставляя DOM и textContent нетронутыми —
+   это гарантирует 100% совместимость с Pixel Ember, Quota Dock и Extra Send. */
+html[data-ag-cr-mod-separator="1"] [data-ag-cr-sep-split="1"] > span > span.opacity-70 {
+  display: none !important;
+}
+
+/* Активная подсветка нативной кнопки модели, когда открыто наше раздельное меню. */
+html[data-ag-cr-mod-separator="1"] [data-ag-cr-sep-open="1"] {
+  background-color: var(--secondary, rgba(255, 255, 255, 0.08)) !important;
+}
+
+/* Подавляем нативные тултипы Antigravity (например «Select Model Ctrl+/»), пока открыто наше меню,
+   но НЕ скрываем собственные подсказки мода (data-ag-cr-owned="1") внутри открытого меню. */
+html[data-ag-cr-sep-popup-open="1"] [role="tooltip"]:not([data-ag-cr-owned="1"]),
+html[data-ag-cr-sep-popup-open="1"] .compact-tooltip {
+  display: none !important;
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+/* Предотвращаем случайное выделение текста в чате во время жеста «зажал → навёл → отпустил». */
+html[data-ag-cr-sep-dragging="1"] body {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+
+/* ============================================================================
+   2. Нативные кнопки-пилюли подменю (планировщик и уровень размышления)
+   ============================================================================ */
+
+.ag-cr-sep-pill-wrap {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 196px;
+  flex: 0 1 auto;
+}
+
+.ag-cr-sep-pill-wrap[hidden] {
+  display: none !important;
+}
+
+.ag-cr-sep-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  max-width: 100%;
+  min-width: 0;
+  gap: 4px;
+  padding: 0 4px 0 8px;
+  margin: 0;
+  border: 0;
+  border-radius: var(--nux-radius-pill, 9999px);
+  background: transparent;
+  color: var(--secondary-foreground, var(--foreground, #d8c7b6));
+  font-family: inherit;
+  font-size: var(--text-sm, 12px);
+  font-weight: 350;
+  line-height: 16px;
+  letter-spacing: inherit;
+  cursor: pointer;
+  user-select: none;
+  outline: none;
+  white-space: nowrap;
+  transition:
+    background-color 150ms cubic-bezier(0.4, 0, 0.2, 1),
+    color 150ms cubic-bezier(0.4, 0, 0.2, 1),
+    opacity 150ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* Как в нативной кнопке Antigravity: при наличии иконки слева padding-left уменьшается с 8px до 6px. */
+.ag-cr-sep-pill-btn.has-leading-icon {
+  padding-left: 6px;
+}
+
+.ag-cr-sep-pill-btn:hover:not(:disabled),
+.ag-cr-sep-pill-btn[aria-expanded="true"]:not(:disabled) {
+  background-color: var(--secondary, rgba(255, 255, 255, 0.08));
+}
+
+.ag-cr-sep-pill-btn:focus-visible {
+  box-shadow: 0 0 0 2px var(--focus-ring-color, var(--primary, rgba(250, 134, 22, 0.5)));
+}
+
+.ag-cr-sep-pill-btn:disabled,
+.ag-cr-sep-pill-btn[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: not-allowed;
+  background-color: transparent !important;
+}
+
+.ag-cr-sep-pill-btn.is-muted .ag-cr-sep-pill-label {
+  opacity: 0.72;
+}
+
+.ag-cr-sep-pill-btn.is-muted:hover:not(:disabled) .ag-cr-sep-pill-label,
+.ag-cr-sep-pill-btn.is-muted[aria-expanded="true"]:not(:disabled) .ag-cr-sep-pill-label {
+  opacity: 0.94;
+}
+
+.ag-cr-sep-pill-icon,
+.ag-cr-sep-effort-icon {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+  object-fit: contain;
+  display: block;
+  user-select: none;
+  pointer-events: none;
+}
+
+.ag-cr-sep-pill-btn.is-muted .ag-cr-sep-effort-icon {
+  opacity: 0.85;
+  transition: opacity 150ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.ag-cr-sep-pill-btn.is-muted:hover:not(:disabled) .ag-cr-sep-effort-icon,
+.ag-cr-sep-pill-btn.is-muted[aria-expanded="true"]:not(:disabled) .ag-cr-sep-effort-icon {
+  opacity: 1;
+}
+
+.ag-cr-sep-pill-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ag-cr-sep-pill-chevron {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  display: block;
+}
+
+/* ============================================================================
+   3. Нативный поповер меню (единая оболочка для Model, Planner и Thinking effort)
+   ============================================================================ */
+
+.ag-cr-sep-popup {
+  position: fixed;
+  z-index: 6500;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px;
+  min-width: 168px;
+  max-width: min(320px, calc(100vw - 16px));
+  max-height: min(460px, calc(100dvh - 16px));
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+  border-radius: 10px;
+  border: 1px solid var(--glass-border, var(--card-border, var(--border, rgba(255, 255, 255, 0.14))));
+  background-color: var(--glass, var(--popover, var(--card, #201a15)));
+  color: var(--popover-foreground, var(--foreground, #fff2e5));
+  backdrop-filter: blur(20px) saturate(1.6);
+  -webkit-backdrop-filter: blur(20px) saturate(1.6);
+  box-shadow:
+    inset 0 1px 0 var(--glass-highlight, transparent),
+    var(--glass-shadow, 0 20px 44px -12px rgba(0, 0, 0, 0.52), 0 3px 10px -2px rgba(0, 0, 0, 0.34));
+  font-family: inherit;
+  font-size: var(--text-sm, 12px);
+  line-height: 1.35;
+  user-select: none;
+  outline: none;
+  opacity: 0;
+  transform: translateY(4px) scale(0.985);
+  transform-origin: bottom left;
+  transition:
+    opacity 115ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 125ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ag-cr-sep-popup::-webkit-scrollbar {
+  display: none;
+}
+
+.ag-cr-sep-popup.is-below {
+  transform: translateY(-4px) scale(0.985);
+  transform-origin: top left;
+}
+
+.ag-cr-sep-popup.is-visible {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+.ag-cr-sep-popup.is-model-menu {
+  min-width: 256px;
+}
+
+.ag-cr-sep-popup.is-planner-menu {
+  min-width: 216px;
+}
+
+.ag-cr-sep-popup.is-effort-menu {
+  min-width: 168px;
+}
+
+/* Шапка меню (как нативные «Model  ↻» и «Thinking effort  ⓘ») */
+.ag-cr-sep-popup-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px 5px;
+  min-height: 22px;
+}
+
+.ag-cr-sep-popup-title {
+  font-size: var(--text-xs, 11px);
+  font-weight: 350;
+  line-height: 1.25;
+  color: var(--muted-foreground, #a38f7d);
+  letter-spacing: 0.005em;
+}
+
+.ag-cr-sep-group-label {
+  padding: 6px 8px 3px;
+  font-size: var(--text-xs, 11px);
+  font-weight: 450;
+  color: var(--muted-foreground, #a38f7d);
+}
+
+.ag-cr-sep-head-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted-foreground, #a38f7d);
+  cursor: pointer;
+  flex: 0 0 auto;
+  transition:
+    background-color 110ms ease,
+    color 110ms ease;
+}
+
+.ag-cr-sep-head-btn:hover {
+  background-color: var(--secondary, rgba(255, 255, 255, 0.08));
+  color: var(--foreground, #fff);
+}
+
+.ag-cr-sep-head-btn.is-spinning svg {
+  animation: ag-cr-sep-spin 680ms linear infinite;
+}
+
+.ag-cr-sep-info-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  color: var(--muted-foreground, #a38f7d);
+  flex: 0 0 auto;
+  cursor: default;
+  transition: color 110ms ease;
+}
+
+.ag-cr-sep-info-icon:hover {
+  color: var(--foreground, #fff);
+}
+
+/* Разделитель секций меню */
+.ag-cr-sep-divider {
+  height: 1px;
+  margin: 4px 4px;
+  background-color: var(--border, rgba(255, 255, 255, 0.1));
+  flex: 0 0 auto;
+}
+
+/* ============================================================================
+   4. Пункты списков (1-в-1 нативные .agy-overlay-item Antigravity)
+   ============================================================================ */
+
+.ag-cr-sep-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 8px;
+  margin: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--secondary-foreground, var(--foreground, #d8c7b6));
+  font-family: inherit;
+  font-size: var(--text-sm, 12px);
+  font-weight: 350;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+  box-sizing: border-box;
+  transition:
+    background-color 90ms ease,
+    color 90ms ease;
+}
+
+.ag-cr-sep-item.has-icon-slot {
+  padding-left: 6px;
+}
+
+.ag-cr-sep-item:hover:not(:disabled),
+.ag-cr-sep-item.is-highlighted:not(:disabled) {
+  background-color: var(--secondary, rgba(255, 255, 255, 0.08));
+  color: var(--foreground, #fff2e5);
+}
+
+.ag-cr-sep-item.is-selected {
+  color: var(--foreground, #fff2e5);
+  font-weight: 500;
+}
+
+.ag-cr-sep-item:disabled,
+.ag-cr-sep-item[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ag-cr-sep-item-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.ag-cr-sep-item-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 4px;
+  flex: 0 0 auto;
+}
+
+.ag-cr-sep-model-icon-slot {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ag-cr-sep-model-icon {
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
+  display: block;
+  user-select: none;
+  pointer-events: none;
+}
+
+.ag-cr-sep-item-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Нативный бейдж «New ⓘ» (1-в-1 bg-secondary opacity-70 rounded-full px-1.5 text-sm) */
+.ag-cr-sep-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 9999px;
+  background-color: var(--secondary, rgba(255, 255, 255, 0.08));
+  opacity: 0.7;
+  color: inherit;
+  font-size: var(--text-sm, 12px);
+  font-weight: 350;
+  line-height: 1.25;
+  flex: 0 0 auto;
+}
+
+.ag-cr-sep-badge .ag-cr-sep-info-icon {
+  width: 12px;
+  height: 12px;
+  color: currentColor;
+}
+
+.ag-cr-sep-check {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--foreground, #fff2e5);
+  flex: 0 0 auto;
+}
+
+/* Нативная иконка исчерпанной квоты (показывается только при 0%, как Cbe в Antigravity) */
+.ag-cr-sep-quota-exhausted {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--error, #de5555);
+  flex: 0 0 auto;
+}
+
+/* Нижняя строка «All Options» для открытия полного меню Antigravity */
+.ag-cr-sep-footer-item {
+  color: var(--secondary-foreground, var(--foreground, #d8c7b6));
+  font-weight: 350;
+}
+
+.ag-cr-sep-footer-item:hover:not(:disabled),
+.ag-cr-sep-footer-item.is-highlighted:not(:disabled) {
+  color: var(--foreground, #fff2e5);
+}
+
+.ag-cr-sep-footer-chevron {
+  width: 14px;
+  height: 14px;
+  opacity: 0.5;
+  flex: 0 0 auto;
+}
+
+/* ============================================================================
+   5. Компактный тултип (кнопки подменю и иконки ⓘ)
+   ============================================================================ */
+
+.ag-cr-sep-tooltip {
+  position: fixed;
+  z-index: 6600;
+  max-width: 248px;
+  padding: 6px 12px;
+  border-radius: var(--nux-radius-lg, 14px);
+  border: 1px solid var(--glass-border, var(--card-border, var(--border, rgba(255, 255, 255, 0.14))));
+  background-color: var(--glass, var(--popover, var(--card, #201a15)));
+  color: var(--popover-foreground, var(--foreground, #fff2e5));
+  backdrop-filter: blur(16px) saturate(1.4);
+  -webkit-backdrop-filter: blur(16px) saturate(1.4);
+  box-shadow:
+    inset 0 1px 0 var(--glass-highlight, transparent),
+    var(--nux-chip-shadow, 0 6px 18px -4px rgba(0, 0, 0, 0.48));
+  font-family: inherit;
+  font-size: var(--text-sm, 12px);
+  font-weight: 350;
+  line-height: 1.4;
+  pointer-events: none;
+  white-space: normal;
+  opacity: 0;
+  transform: translateY(3px);
+  transition:
+    opacity 100ms ease,
+    transform 100ms ease;
+}
+
+.ag-cr-sep-tooltip.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.ag-cr-sep-tooltip-kbd {
+  margin-left: 5px;
+  opacity: 0.55;
+  font-size: var(--text-xs, 11px);
+}
+
+/* ============================================================================
+   6. Анимации и уважение prefers-reduced-motion
+   ============================================================================ */
+
+@keyframes ag-cr-sep-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ag-cr-sep-popup,
+  .ag-cr-sep-tooltip,
+  .ag-cr-sep-pill-btn,
+  .ag-cr-sep-item {
+    transition: none !important;
+  }
+
+  .ag-cr-sep-head-btn.is-spinning svg {
+    animation: none !important;
+  }
+}

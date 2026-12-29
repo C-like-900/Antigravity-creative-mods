@@ -1,0 +1,476 @@
+/* ==========================================================================
+   Pixel Ember — Стили живой огненной темы для Antigravity Creative
+
+   Файл задаёт цветовую палитру интерфейса, подсветку синтаксиса, слои
+   живого пиксельного огня (Web Worker + OffscreenCanvas), пиксельный
+   переход-волну между чатами и оформление состояний строк сайдбара.
+   Все правила строго ограничены html[data-ag-cr-mod-pixel-ember="1"],
+   чтобы выключение мода мгновенно и без следов возвращало штатную тему.
+   ========================================================================== */
+
+/* ==========================================================================
+   1. Базовые CSS-токены темы и подсветка синтаксиса
+   ========================================================================== */
+
+/* Перекрываем и светлые, и тёмные классы body, чтобы тема всегда была единой */
+html[data-ag-cr-mod-pixel-ember="1"],
+html[data-ag-cr-mod-pixel-ember="1"] > body,
+html[data-ag-cr-mod-pixel-ember="1"] > body.theme-light,
+html[data-ag-cr-mod-pixel-ember="1"] > body.light-theme,
+html[data-ag-cr-mod-pixel-ember="1"] > body.light,
+html[data-ag-cr-mod-pixel-ember="1"] > body.theme-dark,
+html[data-ag-cr-mod-pixel-ember="1"] > body.dark-theme,
+html[data-ag-cr-mod-pixel-ember="1"] > body.dark {
+  color-scheme: dark !important;
+  accent-color: #fa8616 !important;
+
+  --background: #16120e !important;
+  --content: #16120e !important;
+  --shell: #16120e !important;
+  --shell-canvas: #16120e !important;
+  --body-background: #16120e !important;
+  --foreground: #fff2e5 !important;
+
+  --sidebar: #241e19 !important;
+  --sidebar-secondary: #2e261f !important;
+  --sidebar-muted: #1d1814 !important;
+
+  --card: #201a15 !important;
+  --card-border: rgba(248, 54, 1, 0.34) !important;
+  --border: rgba(250, 134, 22, 0.22) !important;
+  --popover: #201a15 !important;
+  --popover-foreground: #fff2e5 !important;
+  --glass: #201a15 !important;
+  --glass-border: rgba(248, 54, 1, 0.34) !important;
+  --glass-shadow:
+    0 20px 44px -12px rgb(0 0 0 / 0.52),
+    0 3px 10px -2px rgb(0 0 0 / 0.34) !important;
+
+  --secondary: #2b231d !important;
+  --secondary-foreground: #d8c7b6 !important;
+  --muted: #201a15 !important;
+  --muted-foreground: #a38f7d !important;
+  --placeholder: #857260 !important;
+
+  --primary: #fa8616 !important;
+  --primary-foreground: #16120e !important;
+  --link: #fa8616 !important;
+  --code-foreground: #ff5733 !important;
+  --error: #ff4d29 !important;
+  --warning: #f9cc22 !important;
+  --success: #a9dc52 !important;
+  --home-glow: rgba(248, 54, 1, 0.32) !important;
+  --scrim: rgba(12, 9, 7, 0.50) !important;
+  --glass-highlight: transparent !important;
+
+  --onyx-frame: #1b1612 !important;
+  --onyx-well: #16120e !important;
+  --onyx-raised: #241e19 !important;
+  --onyx-selected: rgba(250, 134, 22, 0.14) !important;
+  --onyx-key: #3a3027 !important;
+
+  --fg-cursor: #fa8616 !important;
+  --focus-ring-color: rgba(250, 134, 22, 0.5) !important;
+  --focus-ring-offset-color: #16120e !important;
+  --bg-selection: rgba(250, 134, 22, 0.26) !important;
+  --bg-selection-overlay: rgba(250, 134, 22, 0.22) !important;
+  --bg-cursor-line: rgba(255, 242, 229, 0.05) !important;
+
+  --syntax-comment: #a38f7d !important;
+  --syntax-punctuation: #c9b39e !important;
+  --syntax-keyword: #ff4d29 !important;
+  --syntax-tag: #ff4d29 !important;
+  --syntax-deleted: #ff4d29 !important;
+  --syntax-builtin: #ff6238 !important;
+  --syntax-regex: #ff5733 !important;
+  --syntax-constant: #fa8616 !important;
+  --syntax-class-name: #fa8616 !important;
+  --syntax-number: #ff942e !important;
+  --syntax-property: #ff942e !important;
+  --syntax-attr-name: #fa8616 !important;
+  --syntax-string: #f9cc22 !important;
+  --syntax-attr-value: #f9cc22 !important;
+  --syntax-function: #f9cc22 !important;
+  --syntax-operator: #ffd54f !important;
+  --syntax-variable: #fff2e5 !important;
+  --syntax-inserted: #a9dc52 !important;
+}
+
+/* Яркий оранжево-красный акцент для строчных фрагментов кода вне блоков <pre> */
+html[data-ag-cr-mod-pixel-ember="1"] :not(pre) > code {
+  color: #ff5733 !important;
+}
+
+/* ==========================================================================
+   2. Полировка оболочки и скругление рабочего листа
+   ========================================================================== */
+
+/* Убираем статичную вертикальную линию разделителя между сайдбаром и чатом в покое,
+   оставляя тонкую подсветку только при наведении или перетаскивании */
+html[data-ag-cr-mod-pixel-ember="1"] [data-testid="sidebar-split"] > div:nth-child(2),
+html[data-ag-cr-mod-pixel-ember="1"] [data-testid="sidebar-split"] > div:nth-child(2)::before,
+html[data-ag-cr-mod-pixel-ember="1"] [data-testid="sidebar-split"] > div:nth-child(2)::after {
+  background-color: transparent !important;
+  background-image: none !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+
+html[data-ag-cr-mod-pixel-ember="1"] [data-testid="sidebar-split"] > div:nth-child(2):hover,
+html[data-ag-cr-mod-pixel-ember="1"] [data-testid="sidebar-split"] > div:nth-child(2):active {
+  background-color: rgba(250, 134, 22, 0.24) !important;
+}
+
+/* Выравниваем скругление всех четырёх углов рабочего листа (кроме областей browser-hole) */
+html[data-ag-cr-mod-pixel-ember="1"] [data-ag-cr-pe-frame="1"]:not([data-browser-hole]):not([data-has-browser-hole="true"]) {
+  border-radius: var(--ag-cr-pe-frame-r, 12px) !important;
+}
+
+/* ==========================================================================
+   3. Сцена живого пиксельного огня (Web Worker + OffscreenCanvas)
+   ========================================================================== */
+
+/* Контейнер фонового холста лежит строго на z-index: 0 позади интерфейса чата;
+   однотонный #16120e закрывает статичный центр, а скругление отсекается аппаратно через overflow: clip */
+html[data-ag-cr-mod-pixel-ember="1"] .ag-cr-pe-stage-host {
+  position: absolute !important;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background-color: #16120e;
+  pointer-events: none !important;
+  overflow: hidden !important;
+  overflow: clip !important;
+  z-index: 0 !important;
+  isolation: isolate;
+  contain: strict;
+}
+
+/* Отключаем билинейное сглаживание и выделяем отдельный слой композитора для каждого крыла огня */
+html[data-ag-cr-mod-pixel-ember="1"] .ag-cr-pe-canvas {
+  position: absolute !important;
+  top: 0 !important;
+  left: 0;
+  image-rendering: pixelated !important;
+  image-rendering: crisp-edges !important;
+  pointer-events: none !important;
+  display: block;
+  will-change: transform;
+}
+
+/* Создаём контекст наложения, чтобы фоновая сцена не проваливалась под родительский фон */
+html[data-ag-cr-mod-pixel-ember="1"] [data-testid="conversation-view"],
+html[data-ag-cr-mod-pixel-ember="1"] .agy-home,
+html[data-ag-cr-mod-pixel-ember="1"] [data-ag-cr-pe-root="1"] {
+  position: relative !important;
+  isolation: isolate;
+}
+
+/* Поднимаем обычный контент чата поверх фоновой сцены, не трогая оверлеи и fixed/sticky-блоки */
+html[data-ag-cr-mod-pixel-ember="1"] [data-ag-cr-pe-root="1"] > :not(.ag-cr-pe-stage-host):not(.ag-cr-pe-vt-wave-clip):not(.ag-cr-pe-scroll-fade):not(.ag-cr-sidebar-page-host):not(.absolute):not(.fixed):not(.sticky) {
+  position: relative;
+  z-index: 1;
+}
+
+/* ==========================================================================
+   4. Пиксельный переход-волна между чатами (View Transition)
+   ========================================================================== */
+
+/* Отключаем root-снимок во время перехода, чтобы анимировать только область чата
+   и не замораживать живой боковой огонь на соседнем слое */
+html[data-ag-cr-mod-pixel-ember="1"][data-ag-cr-pe-vt="1"] {
+  view-transition-name: none !important;
+}
+
+html[data-ag-cr-mod-pixel-ember="1"][data-ag-cr-pe-vt="1"] [data-ag-cr-pe-vt-target="1"] {
+  view-transition-name: ag-cr-pe-stage !important;
+}
+
+/* Выносим живой холст вертикальной Bayer-волны в Top Layer строго ПОВЕРХ старого и нового чата,
+   чтобы карточки сообщений и поле ввода никогда не вырезали из огненного градиента дырки */
+html[data-ag-cr-mod-pixel-ember="1"][data-ag-cr-pe-vt="1"] [data-ag-cr-pe-vt-wave="1"] {
+  view-transition-name: ag-cr-pe-wave !important;
+}
+
+html[data-ag-cr-mod-pixel-ember="1"]::view-transition {
+  pointer-events: none !important;
+}
+
+html[data-ag-cr-mod-pixel-ember="1"]::view-transition-group(ag-cr-pe-stage) {
+  animation: none !important;
+  overflow: clip !important;
+  z-index: 1 !important;
+}
+
+html[data-ag-cr-mod-pixel-ember="1"]::view-transition-image-pair(ag-cr-pe-stage) {
+  isolation: auto !important;
+}
+
+html[data-ag-cr-mod-pixel-ember="1"]::view-transition-group(ag-cr-pe-wave) {
+  animation: none !important;
+  overflow: clip !important;
+  z-index: 10 !important;
+}
+
+html[data-ag-cr-mod-pixel-ember="1"]::view-transition-image-pair(ag-cr-pe-wave) {
+  isolation: auto !important;
+}
+
+html[data-ag-cr-mod-pixel-ember="1"]::view-transition-old(ag-cr-pe-wave) {
+  display: none !important;
+  animation: none !important;
+}
+
+html[data-ag-cr-mod-pixel-ember="1"]::view-transition-new(ag-cr-pe-wave) {
+  animation: none !important;
+  opacity: 1 !important;
+  mix-blend-mode: normal !important;
+  image-rendering: pixelated !important;
+  image-rendering: crisp-edges !important;
+}
+
+/* Обрезка и живой пиксельный холст вертикальной 4x4 Bayer-волны в сетке бокового огня */
+html[data-ag-cr-mod-pixel-ember="1"] .ag-cr-pe-vt-wave-clip {
+  position: absolute !important;
+  pointer-events: none !important;
+  overflow: hidden !important;
+  overflow: clip !important;
+  z-index: 30 !important;
+  display: none;
+  contain: layout style;
+}
+
+html[data-ag-cr-mod-pixel-ember="1"] .ag-cr-pe-vt-wave-canvas {
+  position: absolute !important;
+  top: 0 !important;
+  left: 0 !important;
+  pointer-events: none !important;
+  display: block !important;
+  image-rendering: pixelated !important;
+  image-rendering: crisp-edges !important;
+}
+
+/* ==========================================================================
+   5. Прозрачность контейнера чата и мягкая маска прокрутки
+   ========================================================================== */
+
+/* Делаем подложку чата и Home прозрачной сразу с первого кадра, чтобы при смене
+   вкладок не мелькал непрозрачный фон поверх живого огня (browser-hole не трогаем) */
+html[data-ag-cr-mod-pixel-ember="1"] [data-ag-cr-pe-root="1"] [data-testid="conversation-view"]:not([data-browser-hole]):not([data-has-browser-hole="true"]),
+html[data-ag-cr-mod-pixel-ember="1"] [data-ag-cr-pe-pass="1"]:not([data-browser-hole]):not([data-has-browser-hole="true"]),
+html[data-ag-cr-mod-pixel-ember="1"] .agy-sheet[data-ag-cr-pe-pass="1"]:not([data-browser-hole]):not([data-has-browser-hole="true"]),
+html[data-ag-cr-mod-pixel-ember="1"] .agy-home[data-ag-cr-pe-pass="1"]:not([data-browser-hole]):not([data-has-browser-hole="true"]) {
+  background-color: transparent !important;
+  background-image: none !important;
+}
+
+/* Убираем штатный полноширинный нижний градиент над полем ввода (он перерезал боковой огонь)
+   и вместо тяжёлого полноэкранного mask-image ставим два лёгких статичных градиента строго по центру чата */
+html[data-ag-cr-mod-pixel-ember="1"] [data-ag-cr-pe-scrim="1"],
+html[data-ag-cr-mod-pixel-ember="1"] [data-ag-cr-pe-scrim="1"]::before,
+html[data-ag-cr-mod-pixel-ember="1"] [data-ag-cr-pe-scrim="1"]::after,
+html[data-ag-cr-mod-pixel-ember="1"] [data-testid="conversation-view"] .pointer-events-none.bottom-0.z-10 {
+  background: transparent !important;
+  background-image: none !important;
+}
+
+html[data-ag-cr-mod-pixel-ember="1"] .ag-cr-pe-scroll-fade {
+  position: absolute !important;
+  pointer-events: none !important;
+  z-index: 2 !important;
+  display: none;
+  contain: strict;
+}
+
+html[data-ag-cr-mod-pixel-ember="1"] .ag-cr-pe-scroll-fade-top {
+  height: 28px !important;
+  background: linear-gradient(to bottom, #16120e 0%, rgba(22, 18, 14, 0) 100%) !important;
+}
+
+html[data-ag-cr-mod-pixel-ember="1"] .ag-cr-pe-scroll-fade-bottom {
+  height: 34px !important;
+  background: linear-gradient(to top, #16120e 0%, rgba(22, 18, 14, 0) 100%) !important;
+}
+
+/* ==========================================================================
+   6. Экран Home и подложка точек навигации по репликам (Turn Rail)
+   ========================================================================== */
+
+/* Делаем логотип и заголовок Home чёткими и контрастными поверх яркой верхней волны огня */
+html[data-ag-cr-mod-pixel-ember="1"] [data-testid="home-greeting"] .home-greeting-mark {
+  opacity: 1 !important;
+  -webkit-mask-image: none !important;
+  mask-image: none !important;
+  color: #fff5eb !important;
+  filter: drop-shadow(0 2px 10px rgba(22, 18, 14, 0.58)) !important;
+}
+
+html[data-ag-cr-mod-pixel-ember="1"] [data-testid="home-greeting"] .home-greeting-mark svg {
+  opacity: 1 !important;
+  -webkit-mask-image: none !important;
+  mask-image: none !important;
+}
+
+html[data-ag-cr-mod-pixel-ember="1"] [data-testid="home-greeting"] .home-greeting-mark svg path {
+  fill: currentColor !important;
+  fill-opacity: 1 !important;
+  opacity: 1 !important;
+}
+
+html[data-ag-cr-mod-pixel-ember="1"] [data-testid="home-greeting"] .home-greeting-title,
+html[data-ag-cr-mod-pixel-ember="1"] [data-testid="home-greeting"] h1 {
+  color: #fff5eb !important;
+  text-shadow: 0 2px 12px rgba(22, 18, 14, 0.62) !important;
+}
+
+/* Фиксируем масштаб и шаг точек навигации, чтобы на hover менялась только прозрачность
+   подложки без скачков размера и смещения иконок */
+html[data-ag-cr-mod-pixel-ember="1"] [data-ag-cr-pe-rail="1"] {
+  isolation: isolate;
+  --tw-scale-x: 1 !important;
+  --tw-scale-y: 1 !important;
+  scale: 1 !important;
+  row-gap: var(--ag-cr-pe-rail-gap) !important;
+  gap: var(--ag-cr-pe-rail-gap) !important;
+  padding: var(--ag-cr-pe-rail-pad) !important;
+}
+
+html[data-ag-cr-mod-pixel-ember="1"] [data-ag-cr-pe-rail="1"][data-ag-cr-pe-rail-notf="1"],
+html[data-ag-cr-mod-pixel-ember="1"] [data-ag-cr-pe-rail="1"][data-ag-cr-pe-rail-notf="1"]:hover {
+  transform: none !important;
+}
+
+html[data-ag-cr-mod-pixel-ember="1"] [data-ag-cr-pe-rail="1"]:not(.absolute):not(.fixed):not(.sticky) {
+  position: relative;
+}
+
+html[data-ag-cr-mod-pixel-ember="1"] [data-ag-cr-pe-rail="1"] button,
+html[data-ag-cr-mod-pixel-ember="1"] [data-ag-cr-pe-rail="1"] [role="button"] {
+  --tw-scale-x: 1 !important;
+  --tw-scale-y: 1 !important;
+  scale: 1 !important;
+  height: var(--ag-cr-pe-dot-h) !important;
+  min-height: var(--ag-cr-pe-dot-h) !important;
+}
+
+/* Полупрозрачная тёмная капсула под точками навигации (без backdrop-filter blur,
+   чтобы не вызывать лишний GPU-проход размытия поверх живого огня 144 раза в секунду) */
+html[data-ag-cr-mod-pixel-ember="1"] [data-ag-cr-pe-rail="1"]::before {
+  content: '';
+  position: absolute;
+  left: var(--ag-cr-pe-rail-left, -4px);
+  top: var(--ag-cr-pe-rail-top, -6px);
+  width: var(--ag-cr-pe-rail-w, calc(100% + 8px));
+  height: var(--ag-cr-pe-rail-h, calc(100% + 12px));
+  border-radius: 9999px;
+  background: rgba(22, 18, 14, 0.92);
+  border: 1px solid rgba(250, 134, 22, 0.22);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.40);
+  opacity: 0.78;
+  pointer-events: none;
+  z-index: -1;
+  transition: opacity 150ms ease;
+}
+
+html[data-ag-cr-mod-pixel-ember="1"] [data-ag-cr-pe-rail="1"]:hover::before {
+  opacity: 1;
+}
+
+/* ==========================================================================
+   7. Состояния строк в левом сайдбаре (огонь, перегрев, ожидание, тление)
+   ========================================================================== */
+
+/* Слой-оверлей внутри сайдбара, в котором живут все canvas-огни активных строк
+   и обрезаются по границам прокрутки и sticky-заголовков */
+html[data-ag-cr-mod-pixel-ember="1"] [data-ag-cr-pe-sb-fx-root="1"] {
+  position: relative !important;
+}
+
+html[data-ag-cr-mod-pixel-ember="1"] .ag-cr-pe-sidebar-fx {
+  position: absolute !important;
+  left: 0 !important;
+  right: 0 !important;
+  top: 0;
+  bottom: 0;
+  pointer-events: none !important;
+  overflow: hidden !important;
+  z-index: 15 !important;
+  contain: strict;
+}
+
+html[data-ag-cr-mod-pixel-ember="1"] .ag-cr-pe-row-fire {
+  position: absolute !important;
+  top: 0 !important;
+  left: 0 !important;
+  pointer-events: none !important;
+  z-index: 1 !important;
+  display: block !important;
+  image-rendering: pixelated !important;
+  image-rendering: crisp-edges !important;
+  will-change: transform;
+}
+
+/* Плавная смена подсветки строки при переходах running -> done -> idle */
+html[data-ag-cr-mod-pixel-ember="1"] [data-testid="conversation-row-sidebar"],
+html[data-ag-cr-mod-pixel-ember="1"] [data-testid="conversation-row"] {
+  transition:
+    background-color 480ms cubic-bezier(0.4, 0, 0.2, 1),
+    box-shadow 520ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* Активная выполняющаяся задача: тёплое свечение рамки и золотой спиннер */
+html[data-ag-cr-mod-pixel-ember="1"] [data-testid="conversation-row-sidebar"][data-ag-cr-pe-state="running"],
+html[data-ag-cr-mod-pixel-ember="1"] [data-testid="conversation-row"][data-ag-cr-pe-state="running"] {
+  position: relative !important;
+  border-radius: 4px !important;
+  background-color: rgba(248, 54, 1, 0.08) !important;
+  background-image: none !important;
+  box-shadow: 0 0 10px rgba(255, 102, 0, 0.18) !important;
+  color: #fff2e5 !important;
+  overflow: visible !important;
+  isolation: isolate;
+}
+
+html[data-ag-cr-mod-pixel-ember="1"] [data-testid="conversation-row-sidebar"][data-ag-cr-pe-state="running"] svg.animate-spin,
+html[data-ag-cr-mod-pixel-ember="1"] [data-testid="conversation-row"][data-ag-cr-pe-state="running"] svg.animate-spin {
+  color: #ffe228 !important;
+}
+
+/* Перегрев Extra High: розово-фиолетовый акцент рамки и спиннера поверх оранжевого огня */
+html[data-ag-cr-mod-pixel-ember="1"] [data-testid="conversation-row-sidebar"][data-ag-cr-pe-state="running"][data-ag-cr-pe-overheat="xhigh"],
+html[data-ag-cr-mod-pixel-ember="1"] [data-testid="conversation-row"][data-ag-cr-pe-state="running"][data-ag-cr-pe-overheat="xhigh"] {
+  background-color: rgba(196, 62, 146, 0.09) !important;
+  box-shadow:
+    0 0 11px rgba(255, 102, 16, 0.22),
+    inset 0 0 8px rgba(204, 68, 152, 0.24) !important;
+}
+
+html[data-ag-cr-mod-pixel-ember="1"] [data-testid="conversation-row-sidebar"][data-ag-cr-pe-state="running"][data-ag-cr-pe-overheat="xhigh"] svg.animate-spin,
+html[data-ag-cr-mod-pixel-ember="1"] [data-testid="conversation-row"][data-ag-cr-pe-state="running"][data-ag-cr-pe-overheat="xhigh"] svg.animate-spin {
+  color: #e67ec4 !important;
+}
+
+/* Задача ожидает ответа пользователя: мягкое золотистое свечение */
+html[data-ag-cr-mod-pixel-ember="1"] [data-testid="conversation-row-sidebar"][data-ag-cr-pe-state="waiting"],
+html[data-ag-cr-mod-pixel-ember="1"] [data-testid="conversation-row"][data-ag-cr-pe-state="waiting"] {
+  position: relative !important;
+  border-radius: 4px !important;
+  background-color: rgba(249, 204, 34, 0.06) !important;
+  box-shadow: 0 0 8px rgba(249, 204, 34, 0.14) !important;
+  overflow: visible !important;
+  isolation: isolate;
+}
+
+/* Непрочитанный завершённый чат: тлеющее угольное свечение по нижней кромке */
+html[data-ag-cr-mod-pixel-ember="1"] [data-testid="conversation-row-sidebar"][data-ag-cr-pe-state="done"],
+html[data-ag-cr-mod-pixel-ember="1"] [data-testid="conversation-row"][data-ag-cr-pe-state="done"] {
+  position: relative !important;
+  border-radius: 4px !important;
+  background-color: rgba(130, 29, 8, 0.07) !important;
+  box-shadow:
+    inset 0 -6px 10px -6px rgba(196, 59, 11, 0.34),
+    inset 0 0 0 1px rgba(143, 34, 9, 0.16) !important;
+  overflow: visible !important;
+  isolation: isolate;
+}

@@ -1,0 +1,1049 @@
+/* ============================================================================
+   Extra Send — стили радиального меню, поповера таймера и панели очереди
+   ============================================================================
+   Назначение:
+     Оформление всех UI-элементов мода поверх интерфейса Antigravity:
+     кольца удержания, радиального веера с SVG-линиями, компактного поповера,
+     початовой панели очереди и всплывающих тостов.
+   Совместимость:
+     Использует только нативные CSS-переменные хоста (`--primary`, `--popover`,
+     `--card`, `--border`, `--foreground`, `--muted-foreground`), поэтому
+     органично подстраивается под светлую/тёмную темы и Pixel Ember.
+     Не содержит хостовых селекторов `[data-testid]`, что гарантирует 0 конфликтов.
+   ============================================================================ */
+
+/* ============================================================================
+   1. Временное подавление нативных тултипов Antigravity при открытом меню
+   ============================================================================ */
+
+/* Атрибут data-ag-cr-es-radial-open="1" выставляется на <html> только во время
+   удержания кнопки отправки или пока открыто радиальное меню. Это скрывает
+   нативную плашку «Send Message Enter» (.compact-tooltip), не мешая обычному hover. */
+html[data-ag-cr-es-radial-open="1"] [role="tooltip"],
+html[data-ag-cr-es-radial-open="1"] .compact-tooltip {
+  display: none !important;
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+/* ============================================================================
+   2. Кольцевой индикатор удержания и активная кнопка ⚡ при исчерпании лимитов
+   ============================================================================ */
+
+/* Контейнер-обёртка нативной кнопки отправки на время показа активной кнопки ⚡. */
+.ag-cr-es-qsend-host {
+  position: relative !important;
+}
+
+.ag-cr-es-qsend-btn {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--primary, #fa8616);
+  color: var(--primary-foreground, #1b1108);
+  box-shadow:
+    0 0 0 1.5px color-mix(in srgb, var(--primary, #fa8616) 44%, transparent),
+    0 0 12px -1px color-mix(in srgb, var(--primary, #fa8616) 58%, transparent);
+  cursor: pointer;
+  pointer-events: auto;
+  outline: none;
+  transition:
+    transform 120ms ease,
+    filter 120ms ease,
+    box-shadow 150ms ease;
+}
+
+.ag-cr-es-qsend-btn:hover {
+  filter: brightness(1.08);
+  transform: scale(1.05);
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--primary, #fa8616) 62%, transparent),
+    0 0 16px 0 color-mix(in srgb, var(--primary, #fa8616) 72%, transparent);
+}
+
+.ag-cr-es-qsend-btn:active {
+  transform: scale(0.94);
+}
+
+.ag-cr-es-qsend-btn svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+
+.ag-cr-es-hold-ring {
+  position: fixed;
+  z-index: 2147482800;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transform: scale(0.92);
+  opacity: 0;
+  transition:
+    opacity 90ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ag-cr-es-hold-ring.is-active {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.ag-cr-es-hold-ring svg {
+  display: block;
+  overflow: visible;
+  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--primary, #fa8616) 55%, transparent));
+}
+
+.ag-cr-es-hold-ring-track {
+  fill: none;
+  stroke: var(--border, rgba(255, 255, 255, 0.22));
+  stroke-width: 2.2;
+}
+
+.ag-cr-es-hold-ring-arc {
+  fill: none;
+  stroke: var(--primary, #fa8616);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  /* Поворачиваем старт дуги на 12 часов (по умолчанию SVG начинает на 3 часах). */
+  transform: rotate(-90deg);
+  transform-origin: 50% 50%;
+}
+
+/* ============================================================================
+   3. Радиальное меню с двумя узлами (якорное кольцо, линии SVG и 2 спутника)
+   ============================================================================ */
+
+.ag-cr-es-radial {
+  position: fixed;
+  inset: 0;
+  z-index: 2147482900;
+  pointer-events: none;
+  user-select: none;
+  font-family: inherit;
+}
+
+.ag-cr-es-radial-svg {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.ag-cr-es-radial-anchor {
+  fill: color-mix(in srgb, var(--primary, #fa8616) 14%, transparent);
+  stroke: var(--primary, #fa8616);
+  stroke-width: 2;
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  transform: scale(0.7);
+  transition:
+    opacity 140ms ease,
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ag-cr-es-radial.is-visible .ag-cr-es-radial-anchor {
+  opacity: 0.95;
+  transform: scale(1);
+}
+
+.ag-cr-es-radial-line {
+  fill: none;
+  stroke: var(--card-border, var(--border, rgba(255, 255, 255, 0.34)));
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  opacity: 0;
+  transition:
+    stroke-dashoffset 170ms cubic-bezier(0.22, 1, 0.36, 1),
+    stroke 120ms ease,
+    stroke-width 120ms ease,
+    opacity 130ms ease,
+    filter 120ms ease;
+}
+
+.ag-cr-es-radial.is-visible .ag-cr-es-radial-line {
+  opacity: 0.92;
+  /* !important переопределяет стартовый inline stroke-dashoffset для анимации прорисовки линии. */
+  stroke-dashoffset: 0 !important;
+}
+
+.ag-cr-es-radial-line.is-active {
+  stroke: var(--primary, #fa8616);
+  stroke-width: 2.4;
+  opacity: 1;
+  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--primary, #fa8616) 65%, transparent));
+}
+
+.ag-cr-es-radial-line.is-dim {
+  opacity: 0.38;
+}
+
+.ag-cr-es-radial-dot {
+  fill: var(--primary, #fa8616);
+  opacity: 0;
+  transition:
+    opacity 150ms ease,
+    fill 120ms ease;
+}
+
+.ag-cr-es-radial.is-visible .ag-cr-es-radial-dot {
+  opacity: 0.95;
+}
+
+/* Круг-спутник вылетает из центра кнопки отправки за счёт переменных --ag-cr-es-from-x/y. */
+.ag-cr-es-radial-node {
+  position: fixed;
+  width: 46px;
+  height: 46px;
+  margin-left: -23px;
+  margin-top: -23px;
+  padding: 0;
+  border-radius: 9999px;
+  border: 1.5px solid var(--card-border, var(--border, rgba(255, 255, 255, 0.22)));
+  background: var(--popover, var(--card, #1d1a17));
+  color: var(--primary, #fa8616);
+  box-shadow:
+    0 12px 30px -6px rgba(0, 0, 0, 0.62),
+    0 3px 10px -2px rgba(0, 0, 0, 0.42);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  pointer-events: auto;
+  outline: none;
+  opacity: 0;
+  transform: translate(var(--ag-cr-es-from-x, 0px), var(--ag-cr-es-from-y, 0px)) scale(0.45);
+  transition:
+    transform 175ms cubic-bezier(0.22, 1.15, 0.36, 1),
+    opacity 130ms ease,
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease,
+    box-shadow 120ms ease;
+}
+
+.ag-cr-es-radial.is-visible .ag-cr-es-radial-node {
+  opacity: 1;
+  transform: translate(0, 0) scale(1);
+}
+
+.ag-cr-es-radial-node:hover,
+.ag-cr-es-radial-node.is-active {
+  transform: translate(0, 0) scale(1.14) !important;
+  background: var(--primary, #fa8616);
+  border-color: var(--primary, #fa8616);
+  color: var(--primary-foreground, #16120e);
+  box-shadow:
+    0 0 0 4px color-mix(in srgb, var(--primary, #fa8616) 24%, transparent),
+    0 14px 32px -6px rgba(0, 0, 0, 0.68);
+}
+
+.ag-cr-es-radial-node svg {
+  width: 19px;
+  height: 19px;
+  display: block;
+}
+
+/* Подписи слегка разведены наружу (-54% слева и -46% справа), чтобы не наезжать друг на друга. */
+.ag-cr-es-radial-label {
+  position: fixed;
+  transform: translate(-54%, -100%);
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--card-border, var(--border, rgba(255, 255, 255, 0.16)));
+  background: color-mix(in srgb, var(--popover, var(--card, #1d1a17)) 96%, transparent);
+  color: var(--popover-foreground, var(--foreground, #f3e6d8));
+  box-shadow: 0 8px 22px -6px rgba(0, 0, 0, 0.56);
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1.25;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  pointer-events: none;
+  opacity: 0;
+  transition:
+    opacity 150ms ease,
+    border-color 120ms ease,
+    transform 150ms ease;
+}
+
+.ag-cr-es-radial-label.is-quota {
+  transform: translate(-46%, -100%);
+}
+
+.ag-cr-es-radial.is-visible .ag-cr-es-radial-label {
+  opacity: 1;
+}
+
+.ag-cr-es-radial-label.is-active {
+  border-color: var(--primary, #fa8616);
+  transform: translate(-54%, calc(-100% - 3px));
+}
+
+.ag-cr-es-radial-label.is-quota.is-active {
+  border-color: var(--primary, #fa8616);
+  transform: translate(-46%, calc(-100% - 3px));
+}
+
+/* ============================================================================
+   4. Компактный поповер выбора времени (или ввода текста при пустом поле)
+   ============================================================================ */
+
+.ag-cr-es-menu {
+  position: fixed;
+  z-index: 2147482905;
+  width: 304px;
+  max-width: calc(100vw - 24px);
+  box-sizing: border-box;
+  border-radius: 13px;
+  border: 1px solid var(--card-border, var(--border, rgba(255, 255, 255, 0.14)));
+  background: var(--popover, var(--card, #1d1a17));
+  color: var(--popover-foreground, var(--foreground, #f3e6d8));
+  box-shadow:
+    0 20px 48px -12px rgba(0, 0, 0, 0.62),
+    0 6px 18px -4px rgba(0, 0, 0, 0.40);
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.38;
+  user-select: none;
+  overflow: visible;
+  opacity: 0;
+  transform: translateY(7px) scale(0.975);
+  transform-origin: bottom right;
+  transition:
+    opacity 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 155ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ag-cr-es-menu.is-visible {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+/* Нижний указатель-стрелка выравнивается точно на центр кнопки отправки через --ag-cr-es-caret-right. */
+.ag-cr-es-menu::after {
+  content: '';
+  position: absolute;
+  bottom: -6px;
+  right: var(--ag-cr-es-caret-right, 16px);
+  width: 10px;
+  height: 10px;
+  background: var(--popover, var(--card, #1d1a17));
+  border-right: 1px solid var(--card-border, var(--border, rgba(255, 255, 255, 0.14)));
+  border-bottom: 1px solid var(--card-border, var(--border, rgba(255, 255, 255, 0.14)));
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+
+.ag-cr-es-menu-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px 8px;
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.09));
+}
+
+.ag-cr-es-menu-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ag-cr-es-menu-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--foreground, #f3e6d8);
+}
+
+.ag-cr-es-menu-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground, #9aa0a6);
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.ag-cr-es-menu-close:hover {
+  background: var(--secondary, rgba(255, 255, 255, 0.08));
+  color: var(--foreground, #fff);
+}
+
+.ag-cr-es-draft-preview {
+  margin: 8px 10px 0;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: var(--secondary, rgba(255, 255, 255, 0.05));
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  font-size: 11.5px;
+  color: var(--muted-foreground, #a38f7d);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow: hidden;
+}
+
+.ag-cr-es-draft-preview strong {
+  color: var(--foreground, #f3e6d8);
+  font-weight: 500;
+}
+
+.ag-cr-es-inline-input-wrap {
+  padding: 8px 10px 0;
+}
+
+.ag-cr-es-inline-textarea {
+  width: 100%;
+  min-height: 54px;
+  max-height: 120px;
+  box-sizing: border-box;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+  background: var(--background, rgba(0, 0, 0, 0.24));
+  color: var(--foreground, #f3e6d8);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  resize: vertical;
+  outline: none;
+  user-select: text;
+}
+
+.ag-cr-es-inline-textarea:focus {
+  border-color: var(--primary, #fa8616);
+}
+
+.ag-cr-es-menu-body {
+  padding: 8px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.ag-cr-es-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--background, rgba(0, 0, 0, 0.25));
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+}
+
+.ag-cr-es-tab {
+  border: 0;
+  border-radius: 6px;
+  padding: 5px 8px;
+  background: transparent;
+  color: var(--muted-foreground, #a38f7d);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.ag-cr-es-tab.is-active {
+  background: var(--secondary, rgba(255, 255, 255, 0.11));
+  color: var(--foreground, #fff);
+  font-weight: 600;
+}
+
+.ag-cr-es-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.ag-cr-es-preset-btn {
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+  border-radius: 7px;
+  padding: 4px 8px;
+  background: var(--secondary, rgba(255, 255, 255, 0.04));
+  color: var(--foreground, #f3e6d8);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition:
+    background-color 110ms ease,
+    border-color 110ms ease;
+}
+
+.ag-cr-es-preset-btn:hover,
+.ag-cr-es-preset-btn.is-active {
+  border-color: var(--primary, #fa8616);
+  background: color-mix(in srgb, var(--primary, #fa8616) 18%, transparent);
+  color: var(--foreground, #fff);
+}
+
+.ag-cr-es-num-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 7px;
+}
+
+.ag-cr-es-num-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ag-cr-es-num-field label {
+  font-size: 10.5px;
+  color: var(--muted-foreground, #a38f7d);
+}
+
+.ag-cr-es-input {
+  width: 100%;
+  height: 31px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+  background: var(--background, rgba(0, 0, 0, 0.25));
+  color: var(--foreground, #f3e6d8);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+  user-select: text;
+}
+
+.ag-cr-es-input:focus {
+  border-color: var(--primary, #fa8616);
+}
+
+.ag-cr-es-clock-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ag-cr-es-clock-row .ag-cr-es-input {
+  flex: 1 1 auto;
+}
+
+.ag-cr-es-hint-box {
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--secondary, rgba(255, 255, 255, 0.05));
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  font-size: 11.5px;
+  color: var(--muted-foreground, #a38f7d);
+  line-height: 1.4;
+}
+
+.ag-cr-es-hint-box strong {
+  color: var(--foreground, #f3e6d8);
+}
+
+.ag-cr-es-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.ag-cr-es-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 31px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+  background: var(--secondary, rgba(255, 255, 255, 0.06));
+  color: var(--foreground, #f3e6d8);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    filter 110ms ease,
+    background-color 110ms ease,
+    border-color 110ms ease;
+}
+
+.ag-cr-es-btn:hover:not(:disabled) {
+  background: var(--secondary, rgba(255, 255, 255, 0.12));
+  border-color: var(--primary, #fa8616);
+}
+
+.ag-cr-es-btn.is-primary {
+  width: 100%;
+  background: var(--primary, #fa8616);
+  border-color: var(--primary, #fa8616);
+  color: var(--primary-foreground, #16120e);
+  font-weight: 600;
+}
+
+.ag-cr-es-btn.is-primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.ag-cr-es-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* ============================================================================
+   5. Початовая панель очереди над полем ввода чата
+   ============================================================================ */
+
+.ag-cr-es-queue-bar {
+  width: 100%;
+  box-sizing: border-box;
+  margin-bottom: 6px;
+  border-radius: 11px;
+  border: 1px solid var(--card-border, var(--border, rgba(255, 255, 255, 0.12)));
+  background: color-mix(in srgb, var(--card, #201a15) 94%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: var(--foreground, #f3e6d8);
+  font-family: inherit;
+  font-size: 12px;
+  overflow: hidden;
+  box-shadow: 0 6px 20px -8px rgba(0, 0, 0, 0.42);
+}
+
+.ag-cr-es-qbar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 120ms ease;
+}
+
+.ag-cr-es-qbar-head:hover {
+  background: var(--secondary, rgba(255, 255, 255, 0.04));
+}
+
+.ag-cr-es-qbar-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.ag-cr-es-qbar-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+  background: var(--primary, #fa8616);
+}
+
+.ag-cr-es-qbar-dot.is-quota {
+  background: var(--primary, #fa8616);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--primary, #fa8616) 55%, transparent);
+}
+
+.ag-cr-es-qbar-dot.is-paused {
+  background: var(--warning, #f9cc22);
+}
+
+.ag-cr-es-qbar-dot.is-error {
+  background: var(--error, #ff4d29);
+}
+
+.ag-cr-es-qbar-summary {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--foreground, #f3e6d8);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ag-cr-es-qbar-meta {
+  font-size: 11px;
+  color: var(--muted-foreground, #a38f7d);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ag-cr-es-qbar-ctrls {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+}
+
+.ag-cr-es-qicon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground, #a38f7d);
+  cursor: pointer;
+  transition:
+    background-color 110ms ease,
+    color 110ms ease;
+}
+
+.ag-cr-es-qicon-btn:hover {
+  background: var(--secondary, rgba(255, 255, 255, 0.10));
+  color: var(--foreground, #fff);
+}
+
+.ag-cr-es-qicon-btn.is-danger:hover {
+  background: color-mix(in srgb, var(--error, #ff4d29) 16%, transparent);
+  color: var(--error, #ff6e4d);
+}
+
+.ag-cr-es-qicon-btn.is-active {
+  color: var(--primary, #fa8616);
+}
+
+.ag-cr-es-qbar-list {
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  max-height: 216px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.ag-cr-es-qitem {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  transition: background-color 110ms ease;
+}
+
+.ag-cr-es-qitem + .ag-cr-es-qitem {
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.06));
+}
+
+.ag-cr-es-qitem:hover {
+  background: var(--secondary, rgba(255, 255, 255, 0.04));
+}
+
+.ag-cr-es-qitem-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ag-cr-es-qitem-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ag-cr-es-qitem-num {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 0 5px;
+  height: 16px;
+  line-height: 16px;
+  border-radius: 5px;
+  background: var(--secondary, rgba(255, 255, 255, 0.08));
+  color: var(--muted-foreground, #a38f7d);
+  font-variant-numeric: tabular-nums;
+  flex: 0 0 auto;
+}
+
+.ag-cr-es-qitem-text {
+  font-size: 12px;
+  color: var(--foreground, #f3e6d8);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ag-cr-es-qitem-text.is-muted {
+  color: var(--muted-foreground, #a38f7d);
+  font-style: italic;
+}
+
+.ag-cr-es-draft-preview-line {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ag-cr-es-att-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 3px;
+}
+
+.ag-cr-es-att-strip.is-compact {
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.ag-cr-es-att-thumb-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  overflow: hidden;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+  background: var(--secondary, rgba(255, 255, 255, 0.06));
+  flex: 0 0 auto;
+}
+
+.ag-cr-es-att-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.ag-cr-es-att-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 150px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  line-height: 1.3;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.10));
+  background: var(--secondary, rgba(255, 255, 255, 0.06));
+  color: var(--foreground, #f3e6d8);
+  white-space: nowrap;
+}
+
+.ag-cr-es-att-chip svg {
+  flex: 0 0 auto;
+  opacity: 0.85;
+}
+
+.ag-cr-es-att-chip-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ag-cr-es-att-chip.is-image {
+  border-color: color-mix(in srgb, var(--primary, #fa8616) 28%, transparent);
+  background: color-mix(in srgb, var(--primary, #fa8616) 10%, transparent);
+  color: var(--foreground, #f3e6d8);
+}
+
+.ag-cr-es-att-chip.is-comment {
+  border-color: color-mix(in srgb, var(--primary, #fa8616) 32%, transparent);
+  background: color-mix(in srgb, var(--primary, #fa8616) 12%, transparent);
+  color: var(--primary, #fa8616);
+}
+
+.ag-cr-es-att-chip.is-context {
+  border-color: color-mix(in srgb, var(--accent-foreground, #e8d8c8) 20%, transparent);
+  background: var(--secondary, rgba(255, 255, 255, 0.08));
+}
+
+.ag-cr-es-att-chip.is-mention {
+  border-color: var(--border, rgba(255, 255, 255, 0.12));
+  color: var(--muted-foreground, #c7b4a0);
+}
+
+.ag-cr-es-att-rm {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  margin-left: 1px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--background, #000) 65%, transparent);
+  color: var(--foreground, #fff);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.ag-cr-es-att-thumb-wrap .ag-cr-es-att-rm {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 13px;
+  height: 13px;
+  border-radius: 0 0 0 4px;
+  margin-left: 0;
+}
+
+.ag-cr-es-att-rm:hover {
+  background: var(--error, #ff4d29);
+  color: #ffffff;
+}
+
+.ag-cr-es-qitem-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--muted-foreground, #a38f7d);
+  font-variant-numeric: tabular-nums;
+}
+
+.ag-cr-es-qtag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 500;
+  background: color-mix(in srgb, var(--primary, #fa8616) 14%, transparent);
+  color: var(--primary, #fa8616);
+}
+
+.ag-cr-es-qtag.is-quota {
+  background: color-mix(in srgb, var(--primary, #fa8616) 14%, transparent);
+  color: var(--primary, #fa8616);
+}
+
+.ag-cr-es-qtag.is-warn {
+  background: color-mix(in srgb, var(--warning, #f9cc22) 14%, transparent);
+  color: var(--warning, #f9cc22);
+}
+
+.ag-cr-es-qtag.is-error {
+  background: color-mix(in srgb, var(--error, #ff4d29) 15%, transparent);
+  color: var(--error, #ff6e4d);
+}
+
+.ag-cr-es-qitem-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+.ag-cr-es-qbar-edit {
+  padding: 8px 10px;
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  background: var(--background, rgba(0, 0, 0, 0.16));
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.ag-cr-es-qbar-edit-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+@keyframes agCrEsSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.ag-cr-es-spinning svg {
+  animation: agCrEsSpin 0.85s linear infinite;
+}
+
+/* ============================================================================
+   6. Всплывающие тост-уведомления о постановке и доставке сообщений
+   ============================================================================ */
+
+.ag-cr-es-toast {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 2147482950;
+  max-width: 340px;
+  padding: 9px 13px;
+  border-radius: 10px;
+  border: 1px solid var(--card-border, var(--border, rgba(255, 255, 255, 0.15)));
+  background: var(--popover, var(--card, #1d1a17));
+  color: var(--popover-foreground, var(--foreground, #f3e6d8));
+  box-shadow: 0 14px 36px -8px rgba(0, 0, 0, 0.56);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  opacity: 0;
+  transform: translateY(8px);
+  transition:
+    opacity 150ms ease,
+    transform 150ms ease;
+  pointer-events: none;
+}
+
+.ag-cr-es-toast.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.ag-cr-es-toast-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+  background: var(--primary, #fa8616);
+}
+
+.ag-cr-es-toast.is-success .ag-cr-es-toast-dot {
+  background: var(--success, #a9dc52);
+}
+
+.ag-cr-es-toast.is-warn .ag-cr-es-toast-dot {
+  background: var(--warning, #f9cc22);
+}
+
+.ag-cr-es-toast.is-error .ag-cr-es-toast-dot {
+  background: var(--error, #ff4d29);
+}

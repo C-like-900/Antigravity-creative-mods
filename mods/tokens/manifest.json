@@ -1,0 +1,152 @@
+{
+  "id": "tokens",
+  "name": "Token Usage",
+  "version": "2.1.0",
+  "description": "Интерактивная аналитика расхода токенов по часам, дням, неделям и месяцам: Input / Cache / Output, фильтры по моделям, проектам и аккаунтам, тепловая карта активности и экспорт отчётов (0 токенов контекста).",
+  "author": "Antigravity Creative",
+  "icon": "icon.svg",
+  "iconFit": "cover",
+  "defaultEnabled": true,
+  "claims": [
+    "sidebar-page:tokens"
+  ],
+  "relations": [
+    {
+      "mod": "accounts",
+      "type": "integrates",
+      "reason": "Использует список профилей, тарифы и активный аккаунт из Accounts для раздельной и общей статистики расхода токенов."
+    },
+    {
+      "mod": "pixel-ember",
+      "type": "integrates",
+      "reason": "Автоматически подстраивает тепловую карту активности под фирменную огненную палитру Pixel Ember."
+    }
+  ],
+  "entry": {
+    "renderer": "renderer.js",
+    "backend": "backend.mjs"
+  },
+  "settings": [
+    {
+      "type": "section",
+      "label": "Основные",
+      "description": "Навигация и параметры аналитики по умолчанию."
+    },
+    {
+      "key": "lang",
+      "type": "segmented",
+      "label": "Язык интерфейса",
+      "default": "ru",
+      "options": [
+        { "value": "ru", "label": "Русский" },
+        { "value": "en", "label": "English" }
+      ]
+    },
+    {
+      "key": "sidebarLabel",
+      "type": "text",
+      "label": "Название в сайдбаре",
+      "description": "Текст кнопки в левом меню под Plugins.",
+      "default": "Tokens",
+      "placeholder": "Tokens"
+    },
+    {
+      "key": "defaultRange",
+      "type": "segmented",
+      "label": "Период по умолчанию",
+      "default": "30d",
+      "options": [
+        { "value": "24h", "label": "24ч" },
+        { "value": "7d", "label": "7д" },
+        { "value": "30d", "label": "30д" },
+        { "value": "90d", "label": "90д" },
+        { "value": "all", "label": "Всё" }
+      ]
+    },
+    {
+      "key": "defaultGroupBy",
+      "type": "segmented",
+      "label": "Шаг графика по умолчанию",
+      "default": "day",
+      "options": [
+        { "value": "hour", "label": "Час" },
+        { "value": "day", "label": "День" },
+        { "value": "week", "label": "Неделя" },
+        { "value": "month", "label": "Месяц" }
+      ]
+    },
+    {
+      "type": "section",
+      "label": "Графики и метрики"
+    },
+    {
+      "key": "chartType",
+      "type": "segmented",
+      "label": "Тип графика",
+      "default": "line",
+      "options": [
+        { "value": "line", "label": "Линия" },
+        { "value": "bar", "label": "Столбцы" }
+      ]
+    },
+    {
+      "key": "includeCache",
+      "type": "toggle",
+      "label": "Учитывать Cache Read в суммах",
+      "description": "Если выключено, на графиках и в KPI показываются только свежие токены (Input + Output).",
+      "default": true
+    },
+    {
+      "key": "heatmapUnit",
+      "type": "segmented",
+      "label": "Масштаб тепловой карты",
+      "default": "day",
+      "options": [
+        { "value": "day", "label": "Дни" },
+        { "value": "week", "label": "Недели" },
+        { "value": "month", "label": "Месяцы" },
+        { "value": "year", "label": "Годы" }
+      ]
+    },
+    {
+      "type": "section",
+      "label": "Интеграция с Accounts",
+      "description": "Использует профили мода Accounts для фильтрации статистики по каждому аккаунту.",
+      "whenMod": "accounts"
+    },
+    {
+      "key": "splitByAccount",
+      "type": "toggle",
+      "label": "Фильтр по аккаунтам",
+      "description": "Показывать выпадающий список выбора аккаунта в шапке дашборда и колонку аккаунта в истории диалогов.",
+      "default": true
+    },
+    {
+      "type": "section",
+      "label": "Оформление и данные"
+    },
+    {
+      "key": "themePreset",
+      "type": "select",
+      "label": "Тема страницы",
+      "description": "«Авто» мгновенно подстраивается под активную тему Antigravity и Pixel Ember.",
+      "default": "auto",
+      "options": [
+        { "value": "auto", "label": "Авто (тема Antigravity)" },
+        { "value": "ember", "label": "Pixel Ember" },
+        { "value": "neutral", "label": "Нейтральный тёмный" },
+        { "value": "light", "label": "Светлый" },
+        { "value": "ocean", "label": "Океан" },
+        { "value": "emerald", "label": "Изумруд" },
+        { "value": "amethyst", "label": "Аметист" }
+      ]
+    },
+    {
+      "key": "rescanNow",
+      "type": "button",
+      "label": "Пересканировать логи чатов",
+      "description": "Сбросить кэш парсера и заново прочитать все transcript.jsonl.",
+      "buttonLabel": "Пересканировать"
+    }
+  ]
+}

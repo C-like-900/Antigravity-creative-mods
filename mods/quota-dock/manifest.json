@@ -1,0 +1,42 @@
+{
+  "id": "quota-dock",
+  "name": "Quota Dock",
+  "version": "1.0.0",
+  "author": "Antigravity Creative",
+  "description": "Лаконичный виджет остатка 5-часовых и недельных лимитов (Gemini, Claude) над кнопкой Settings с таймерами сброса и тихим автообновлением.",
+  "icon": "icon.svg",
+  "iconFit": "cover",
+  "defaultEnabled": true,
+  "claims": [
+    "sidebar:footer-quota"
+  ],
+  "entry": {
+    "renderer": "renderer.js",
+    "style": "style.css"
+  },
+  "settings": [
+    {
+      "type": "section",
+      "label": "Отображение"
+    },
+    {
+      "key": "show5h",
+      "type": "toggle",
+      "label": "Показывать 5-часовой лимит (5h)",
+      "default": true
+    },
+    {
+      "key": "show7d",
+      "type": "toggle",
+      "label": "Показывать недельный лимит (7d)",
+      "default": true
+    },
+    {
+      "key": "showResetTimers",
+      "type": "toggle",
+      "label": "Показывать время до сброса",
+      "description": "Отображать обратный отсчёт (например 3h 20m, 5d 21h) прямо под процентами.",
+      "default": true
+    }
+  ]
+}

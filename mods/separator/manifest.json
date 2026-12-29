@@ -1,0 +1,163 @@
+{
+  "id": "separator",
+  "name": "Separator",
+  "version": "1.0.0",
+  "author": "Antigravity Creative",
+  "description": "Разделяет выбор модели и уровня мышления на две независимые нативные кнопки слева в панели чата: отдельное меню моделей и отдельный быстрый список доступных уровней размышления.",
+  "icon": "icon.svg",
+  "iconFit": "cover",
+  "defaultEnabled": true,
+  "claims": [
+    "composer:model-selector",
+    "composer:effort-selector"
+  ],
+  "entry": {
+    "renderer": "renderer.js",
+    "style": "style.css"
+  },
+  "settings": [
+    {
+      "type": "section",
+      "label": "Поведение",
+      "description": "Как работают раздельные выпадающие списки модели и уровня размышления."
+    },
+    {
+      "key": "modelMenuMode",
+      "type": "segmented",
+      "label": "Меню выбора модели",
+      "description": "В раздельном режиме клик по модели открывает чистый список моделей в 1 клик без вложенных подменю (Shift+клик всегда открывает нативное меню Antigravity).",
+      "default": "separated",
+      "options": [
+        {
+          "value": "separated",
+          "label": "Раздельное (1 клик)"
+        },
+        {
+          "value": "native",
+          "label": "Нативное меню"
+        }
+      ]
+    },
+    {
+      "key": "effortSwitchPolicy",
+      "type": "select",
+      "label": "Уровень мышления при смене модели",
+      "description": "Какой уровень размышления подбирать, если вы переключаетесь на другую модель (например с Extra High на модель, где максимум High).",
+      "default": "preserve",
+      "visibleWhen": {
+        "key": "modelMenuMode",
+        "equals": "separated"
+      },
+      "options": [
+        {
+          "value": "preserve",
+          "label": "Сохранять (или ближайший доступный)"
+        },
+        {
+          "value": "remember",
+          "label": "Помнить отдельно для каждой модели"
+        },
+        {
+          "value": "default",
+          "label": "Использовать уровень модели по умолчанию"
+        }
+      ]
+    },
+    {
+      "key": "effortSortOrder",
+      "type": "segmented",
+      "label": "Порядок уровней размышления",
+      "description": "Порядок пунктов в выпадающем списке Thinking effort (сверху вниз). По умолчанию — шкала мощности от Extra High сверху к Low снизу.",
+      "default": "desc",
+      "options": [
+        {
+          "value": "desc",
+          "label": "Extra High → Low"
+        },
+        {
+          "value": "asc",
+          "label": "Low → Extra High"
+        }
+      ]
+    },
+    {
+      "key": "showNativeMenuLink",
+      "type": "toggle",
+      "label": "Кнопка «All Options» в списке моделей",
+      "description": "Показывать внизу раздельного списка моделей компактную кнопку All Options для перехода к полному меню Antigravity.",
+      "default": true,
+      "visibleWhen": {
+        "key": "modelMenuMode",
+        "equals": "separated"
+      }
+    },
+    {
+      "type": "section",
+      "label": "Внешний вид и быстрое управление",
+      "description": "Стиль кнопки уровня размышления и опциональные быстрые жесты."
+    },
+    {
+      "key": "effortButtonTone",
+      "type": "segmented",
+      "label": "Тон подписи уровня мышления",
+      "description": "Яркость текста на кнопке уровня размышления рядом с кнопкой модели.",
+      "default": "native",
+      "options": [
+        {
+          "value": "native",
+          "label": "Как модель"
+        },
+        {
+          "value": "muted",
+          "label": "Приглушённый"
+        }
+      ]
+    },
+    {
+      "key": "pressDragSelect",
+      "type": "toggle",
+      "label": "Выбор удержанием (зажал → навёл → отпустил)",
+      "description": "Открывает меню сразу при зажатии кнопки мыши: перетащите курсор на нужную модель или уровень размышления и отпустите — выбор применится в 1 действие. Обычный короткий клик оставляет меню открытым.",
+      "default": true
+    },
+    {
+      "key": "pressDragScope",
+      "type": "segmented",
+      "label": "Кнопки с выбором удержанием",
+      "description": "На каких кнопках активен быстрый выбор удержанием (зажал → навёл → отпустил).",
+      "default": "all",
+      "visibleWhen": {
+        "key": "pressDragSelect",
+        "equals": true
+      },
+      "options": [
+        {
+          "value": "all",
+          "label": "Все кнопки"
+        },
+        {
+          "value": "effort",
+          "label": "Только уровень"
+        },
+        {
+          "value": "model",
+          "label": "Только модель"
+        }
+      ]
+    },
+    {
+      "key": "cycleEffortHotkey",
+      "type": "hotkey",
+      "label": "Горячая клавиша смены уровня",
+      "description": "Переключает по кругу доступные уровни размышления текущей модели (например Alt+E).",
+      "default": ""
+    },
+    {
+      "key": "wheelCyclesEffort",
+      "type": "toggle",
+      "label": "Переключение колёсиком мыши",
+      "description": "Прокрутка колёсиком при наведении на кнопку уровня мышления быстро меняет уровень размышления.",
+      "default": false
+    }
+  ]
+}
