@@ -1,10 +1,10 @@
 // ============================================================================
-// Quota Dock — автономный виджет остатка 5-часовых (5h) и недельных (7d)
-// лимитов моделей (Gemini, Claude · GPT) в футере левого сайдбара Antigravity.
+// Quota Dock — автономный виджет остатка 5-часовых (5ч / 5h) и недельных
+// (7д / 7d) лимитов моделей (Gemini, Claude · GPT) в футере сайдбара Antigravity.
 //
-// Вход: контекст мода `ctx` (слот футера, настройки, Redux-состояние и DOM-якоря).
-// Выход: компактный виджет над кнопкой Settings с таймерами сброса, полосой
-// загрузки при отсутствии полных данных и тихим фоновым обновлением квот.
+// Вход: контекст мода `ctx` (слот футера, настройки, i18n, Redux и DOM-якоря).
+// Выход: компактный виджет над кнопкой «Настройки» / Settings с таймерами сброса,
+// полосой загрузки при отсутствии полных данных и тихим фоновым обновлением.
 // ============================================================================
 
 ctx.claim('sidebar:footer-quota');
@@ -57,7 +57,10 @@ const RING_MIN_VISIBLE_PCT = 0.2;
 const MANUAL_REFRESH_COOLDOWN_MS = 5000;
 const POPOVER_CLOSE_AFTER_PENDING_MS = 16;
 const POPOVER_FORCE_CLOSE_MS = 95;
-const QUIET_UNHIDE_DELAY_MS = 90;
+const QUIET_UNHIDE_POLL_MS = 30;
+const QUIET_UNHIDE_GRACE_MS = 60;
+const QUIET_UNHIDE_MAX_WAIT_MS = 800;
+const QUIET_RETRY_CLOSE_DELAY_MS = 120;
 const REFRESH_DEADLINE_MS = 4500;
 
 const AUTO_REFRESH_INTERVAL_MS = 10 * 1000;
@@ -91,29 +94,64 @@ const SECONDARY_PANE_SELECTOR =
   '[data-testid="subagent-tab-conversation"], [data-testid="side-panel-v2"], [data-testid="sidecar-iframe-slot"]';
 const COMPOSER_CARD_SELECTOR = '.surface-composer-card, [data-testid="agent-input-box"]';
 const CONTEXT_USAGE_INDICATOR_SELECTOR = '[data-testid="context-usage-indicator"]';
-const CONTEXT_USAGE_POPOVER_SELECTOR = '[data-testid="context-usage-popover"]';
+const CONTEXT_USAGE_POPOVER_SELECTOR =
+  '[data-testid="context-usage-panel"], [data-testid="model-quota-panel"], [data-testid="context-usage-popover"]';
 const MODEL_SELECTOR_TRIGGER_SELECTOR = '[data-testid="model-selector-trigger"]';
 const MODEL_MENU_SCOPE_SELECTOR =
   '[data-radix-popper-content-wrapper], [role="menu"], [role="listbox"], [data-testid="model-selector-menu"]';
 const BLOCKING_OVERLAY_SELECTOR =
-  '[role="menu"], [role="listbox"], [role="dialog"], [data-popover-popup], [data-testid="context-usage-popover"]';
+  '[role="menu"], [role="listbox"], [role="dialog"], [data-popover-popup], [data-testid="context-usage-panel"], [data-testid="model-quota-panel"], [data-testid="context-usage-popover"]';
 
 const GEMINI_MODEL_NAME_REGEX =
   /^gemini\s+(?:\d|pro|flash|ultra|lite|nano|mini|neon|carbon|argon|hydrogen|helium|oxygen|nitrogen|silicon)/i;
 const CLAUDE_MODEL_NAME_REGEX = /^claude\s+(?:opus|sonnet|haiku|\d)/i;
-const FIVE_HOUR_WINDOW_REGEX = /5h|5\s*hour|five|short|session/i;
-const WEEKLY_WINDOW_REGEX = /week|7d|7\s*day|monthly/i;
+// Регулярные выражения окон квот поддерживают RU и EN без ASCII-границы `\b` для кириллицы.
+const FIVE_HOUR_WINDOW_REGEX =
+  /(?:^|[^\p{N}])5[\s-]*(?:[hч](?=$|[^\p{L}\p{N}])|hour|час)|(?:^|[^\p{L}\p{N}])(?:five|пят[ьи][\s-]*час|пятичас|short|коротк|session|сесси)/iu;
+const WEEKLY_WINDOW_REGEX =
+  /(?:^|[^\p{N}])7[\s-]*(?:[dд](?=$|[^\p{L}\p{N}])|day|дн|сут)|week|недел|month|месяч/iu;
 const GEMINI_FAMILY_REGEX = /gemini/i;
-const GEMINI_PREFIX_REGEX = /^gemini\b/i;
 const ARGON_MODEL_REGEX = /argon/i;
 const CLAUDE_FAMILY_REGEX = /claude|gpt|openai|anthropic/i;
 const CLAUDE_WORD_REGEX = /claude/i;
 const GPT_WORD_REGEX = /gpt/i;
-const ORCHESTRATOR_PREFIX_REGEX = /^orchestrator\b/i;
-const TRAILING_MODELS_WORD_REGEX = /\s+models?$/i;
+const ORCHESTRATOR_PREFIX_REGEX = /^(?:orchestrator|оркестратор)(?=$|[^\p{L}\p{N}])/iu;
+const GENERIC_MODELS_ONLY_REGEX = /^(?:models?|модел(?:и|ей|ь))$/iu;
+const LEADING_MODELS_WORD_REGEX = /^модел(?:и|ей|ь)\s+/iu;
+const TRAILING_MODELS_WORD_REGEX = /\s+(?:models?|модел(?:и|ей|ь))$/iu;
+const LATIN_TO_CYRILLIC_JOIN_REGEX = /([A-Za-z0-9])([А-ЯЁа-яё])/g;
+const CYRILLIC_TO_LATIN_JOIN_REGEX = /([А-ЯЁа-яё])([A-Za-z0-9])/g;
+const CAMEL_WORD_JOIN_REGEX = /([a-zа-яё])([A-ZА-ЯЁ][a-zа-яё])/g;
+const LETTER_TO_DIGIT_JOIN_REGEX = /([A-Za-zА-ЯЁа-яё])(\d)/g;
 const DIGITS_ONLY_REGEX = /^\d+$/;
 const FRACTION_CASE_REGEX = /fraction/i;
 const PERCENT_CASE_REGEX = /percent|pct/i;
+
+const WINDOW_LABELS_BY_LOCALE = {
+  ru: {
+    fiveHour: '5ч',
+    weekly: '7д',
+  },
+  en: {
+    fiveHour: '5h',
+    weekly: '7d',
+  },
+};
+
+const DURATION_UNITS_BY_LOCALE = {
+  ru: {
+    day: 'д',
+    hour: 'ч',
+    minute: 'м',
+    lessThanMinute: '<1м',
+  },
+  en: {
+    day: 'd',
+    hour: 'h',
+    minute: 'm',
+    lessThanMinute: '<1m',
+  },
+};
 const UI_CONTROL_ICON_CLASS_REGEX = /chevron|arrow|check|info|refresh|close|plus|search/i;
 const NON_GEMINI_PURPLE_REGEX = /#9b72cb/i;
 const GEMINI_BRAND_COLORS_REGEX = /#ea4335|#fbbc05|#34a853/i;
@@ -157,6 +195,7 @@ let lastManualRefreshAtMs = 0;
 let lastAutoRefreshAtMs = 0;
 let lastSuccessfulFetchAtMs = 0;
 let activeRefreshPromise = null;
+let refreshCycleSequence = 0;
 let nextAutoRefreshAllowedAtMs = 0;
 let lastTypingAtMs = 0;
 let lastPointerDownAtMs = 0;
@@ -170,8 +209,73 @@ let isStoreSyncScheduled = false;
 let fastBootstrapIntervalId = 0;
 
 // ============================================================================
-// 3. Чистые вспомогательные функции (парсинг, форматирование, SVG)
+// 3. Чистые вспомогательные функции (локализация, парсинг, форматирование, SVG)
 // ============================================================================
+
+// Возвращает активную локаль Antigravity ('ru' или 'en') через единый SDK ядра.
+function getActiveLocale() {
+  return ctx.i18n?.getLocale?.() === 'ru' ? 'ru' : 'en';
+}
+
+// Возвращает локализованную строку интерфейса через `ctx.i18n.t` с безопасным фолбэком.
+function translateUiText(ruText, enText) {
+  if (typeof ctx.i18n?.t === 'function') {
+    return ctx.i18n.t(ruText, enText);
+  }
+  return getActiveLocale() === 'ru' ? ruText : enText;
+}
+
+// Разлепляет склеенный текст соседних `<span>` (например `Gemini NeonСверхвысокий` или `Gemini3`).
+function normalizeGluedText(rawText) {
+  return String(rawText || '')
+    .replace(LATIN_TO_CYRILLIC_JOIN_REGEX, '$1 $2')
+    .replace(CYRILLIC_TO_LATIN_JOIN_REGEX, '$1 $2')
+    .replace(CAMEL_WORD_JOIN_REGEX, '$1 $2')
+    .replace(LETTER_TO_DIGIT_JOIN_REGEX, '$1 $2')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+// Извлекает текст DOM-узла, склеивая дочерние текстовые узлы через пробел и нормализуя стыки.
+function extractNormalizedElementText(element) {
+  if (!element) {
+    return '';
+  }
+
+  if (typeof document !== 'undefined' && typeof document.createTreeWalker === 'function') {
+    const textChunks = [];
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    let currentNode = walker.nextNode();
+    while (currentNode) {
+      const chunk = String(currentNode.nodeValue || '').trim();
+      if (chunk) {
+        textChunks.push(chunk);
+      }
+      currentNode = walker.nextNode();
+    }
+    if (textChunks.length > 0) {
+      return normalizeGluedText(textChunks.join(' '));
+    }
+  }
+
+  return normalizeGluedText(element.textContent || '');
+}
+
+// Парсит числовое значение из числа или локализованной строки (`12,5%`, `0,85`, `42`).
+function parseLocalizedNumber(rawValue) {
+  if (typeof rawValue === 'number') {
+    return Number.isFinite(rawValue) ? rawValue : null;
+  }
+  if (typeof rawValue !== 'string') {
+    return null;
+  }
+  const normalized = rawValue.trim().replace(/\s+/g, '').replace(/%$/, '').replace(',', '.');
+  if (!normalized) {
+    return null;
+  }
+  const parsedNumber = Number(normalized);
+  return Number.isFinite(parsedNumber) ? parsedNumber : null;
+}
 
 // Ограничивает процентное значение диапазоном [0, 100].
 function clampPercentage(value) {
@@ -219,7 +323,7 @@ function parseTimestampSeconds(rawValue) {
 }
 
 // Извлекает остаток квоты в процентах (0..100) из бакета Redux.
-// Учитывает Protobuf oneof-структуру (`remaining: { case, value }`) и плоские поля.
+// Учитывает Protobuf oneof-структуру (`remaining: { case, value }`), плоские поля и десятичную запятую.
 function readBucketRemainingPercent(bucket) {
   if (!bucket || typeof bucket !== 'object') {
     return null;
@@ -228,13 +332,16 @@ function readBucketRemainingPercent(bucket) {
   // Основной формат Antigravity RTK Query: Protobuf oneof remaining.
   if (bucket.remaining && typeof bucket.remaining === 'object') {
     const remainingCase = String(bucket.remaining.case || '');
-    const remainingValue = Number(bucket.remaining.value);
-    if (Number.isFinite(remainingValue)) {
+    const rawValue = bucket.remaining.value;
+    const isExplicitPercentString = typeof rawValue === 'string' && rawValue.includes('%');
+    const remainingValue = parseLocalizedNumber(rawValue);
+
+    if (remainingValue !== null) {
+      if (isExplicitPercentString || PERCENT_CASE_REGEX.test(remainingCase)) {
+        return clampPercentage(remainingValue);
+      }
       if (FRACTION_CASE_REGEX.test(remainingCase)) {
         return clampPercentage(remainingValue * 100);
-      }
-      if (PERCENT_CASE_REGEX.test(remainingCase)) {
-        return clampPercentage(remainingValue);
       }
       if (remainingValue >= 0 && remainingValue <= 1) {
         return clampPercentage(remainingValue * 100);
@@ -245,18 +352,26 @@ function readBucketRemainingPercent(bucket) {
     }
   }
 
-  if (typeof bucket.remainingFraction === 'number' && Number.isFinite(bucket.remainingFraction)) {
-    return clampPercentage(bucket.remainingFraction * 100);
+  const remainingFraction = parseLocalizedNumber(bucket.remainingFraction);
+  if (remainingFraction !== null) {
+    return clampPercentage(remainingFraction * 100);
   }
-  if (typeof bucket.remainingPercentage === 'number' && Number.isFinite(bucket.remainingPercentage)) {
-    return clampPercentage(bucket.remainingPercentage);
+
+  const remainingPercentage = parseLocalizedNumber(bucket.remainingPercentage);
+  if (remainingPercentage !== null) {
+    return clampPercentage(remainingPercentage);
   }
-  if (typeof bucket.remainingPct === 'number' && Number.isFinite(bucket.remainingPct)) {
-    return clampPercentage(bucket.remainingPct);
+
+  const remainingPct = parseLocalizedNumber(bucket.remainingPct);
+  if (remainingPct !== null) {
+    return clampPercentage(remainingPct);
   }
-  if (typeof bucket.usedFraction === 'number' && Number.isFinite(bucket.usedFraction)) {
-    return clampPercentage((1 - bucket.usedFraction) * 100);
+
+  const usedFraction = parseLocalizedNumber(bucket.usedFraction);
+  if (usedFraction !== null) {
+    return clampPercentage((1 - usedFraction) * 100);
   }
+
   return null;
 }
 
@@ -313,31 +428,45 @@ function resolvePoolFamilyKey(groupName) {
   if (CLAUDE_FAMILY_REGEX.test(text)) {
     return 'claude';
   }
-  return text.trim().toLowerCase().replace(TRAILING_MODELS_WORD_REGEX, '');
+  return text
+    .trim()
+    .toLowerCase()
+    .replace(LEADING_MODELS_WORD_REGEX, '')
+    .replace(TRAILING_MODELS_WORD_REGEX, '');
 }
 
 // Сокращает системное название пула моделей до лаконичной подписи для строки виджета.
-function formatShortPoolLabel(groupName) {
+// Собственные бренды (`Gemini`, `Claude · GPT`) не переводятся, а слова `models` / `модели` убираются.
+function formatShortPoolLabel(groupName, locale) {
+  const fallbackLabel = locale === 'ru' ? 'Модели' : 'Models';
   const trimmed = String(groupName || '').trim();
-  if (!trimmed) {
-    return 'Models';
+  if (!trimmed || GENERIC_MODELS_ONLY_REGEX.test(trimmed)) {
+    return fallbackLabel;
   }
-  if (GEMINI_PREFIX_REGEX.test(trimmed) && !ARGON_MODEL_REGEX.test(trimmed)) {
+  if (GEMINI_FAMILY_REGEX.test(trimmed) && !ARGON_MODEL_REGEX.test(trimmed) && !CLAUDE_FAMILY_REGEX.test(trimmed)) {
     return 'Gemini';
   }
   if (CLAUDE_WORD_REGEX.test(trimmed) && GPT_WORD_REGEX.test(trimmed)) {
     return 'Claude · GPT';
   }
-  return trimmed.replace(TRAILING_MODELS_WORD_REGEX, '').trim() || trimmed;
+
+  const stripped = trimmed
+    .replace(LEADING_MODELS_WORD_REGEX, '')
+    .replace(TRAILING_MODELS_WORD_REGEX, '')
+    .trim();
+  return stripped || trimmed;
 }
 
-// Форматирует оставшееся время до сброса квоты в компактный вид (`5d 14h`, `3h 28m`, `42m`, `<1m`).
-function formatCompactDuration(resetSeconds) {
+// Форматирует оставшееся время до сброса квоты в компактный вид с учётом активной локали
+// (`5д 14ч`, `3ч 28м`, `42м`, `<1м` для RU; `5d 14h`, `3h 28m`, `42m`, `<1m` для EN).
+function formatCompactDuration(resetSeconds, locale) {
   const targetSeconds = Number(resetSeconds || 0);
   const nowSeconds = Date.now() / 1000;
   if (!Number.isFinite(targetSeconds) || targetSeconds <= 0) {
     return '';
   }
+
+  const units = locale === 'ru' ? DURATION_UNITS_BY_LOCALE.ru : DURATION_UNITS_BY_LOCALE.en;
 
   if (targetSeconds > nowSeconds + FUTURE_RESET_GRACE_SEC) {
     const remainingSeconds = Math.max(0, targetSeconds - nowSeconds);
@@ -346,16 +475,16 @@ function formatCompactDuration(resetSeconds) {
     const minutes = Math.floor((remainingSeconds % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE);
 
     if (days > 0) {
-      return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+      return hours > 0 ? `${days}${units.day} ${hours}${units.hour}` : `${days}${units.day}`;
     }
     if (hours > 0) {
-      return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
+      return minutes > 0 ? `${hours}${units.hour} ${minutes}${units.minute}` : `${hours}${units.hour}`;
     }
-    return `${Math.max(1, minutes)}m`;
+    return `${Math.max(1, minutes)}${units.minute}`;
   }
 
   if (targetSeconds > nowSeconds - PAST_RESET_GRACE_SEC) {
-    return '<1m';
+    return units.lessThanMinute;
   }
   return '';
 }
@@ -471,18 +600,19 @@ function buildPoolIconSvg(groupName, uniqueId) {
 }
 
 // Собирает детерминированную сигнатуру состояния виджета, чтобы не перерисовывать DOM без изменений.
-function buildRenderSignature(quotaView, isWaitingForChat) {
+function buildRenderSignature(quotaView, isWaitingForChat, locale) {
   const groupSnapshots = quotaView.groups.map((group) => {
     const fiveHourPair = group.b5h
-      ? [Math.round(group.b5h.remainingPct), formatCompactDuration(group.b5h.resetSeconds)]
+      ? [Math.round(group.b5h.remainingPct), formatCompactDuration(group.b5h.resetSeconds, locale)]
       : null;
     const weeklyPair = group.bWeek
-      ? [Math.round(group.bWeek.remainingPct), formatCompactDuration(group.bWeek.resetSeconds)]
+      ? [Math.round(group.bWeek.remainingPct), formatCompactDuration(group.bWeek.resetSeconds, locale)]
       : null;
     return [group.groupName, fiveHourPair, weeklyPair];
   });
 
   return JSON.stringify({
+    locale,
     settings,
     brandIconsVersion,
     isRefreshing: Boolean(activeRefreshPromise),
@@ -924,7 +1054,7 @@ function detectIconBrandInScope(iconElement, scopeElement) {
 
   while (rowElement && rowElement !== scopeElement.parentElement && depth < ICON_ANCESTOR_MAX_DEPTH) {
     depth += 1;
-    const rowText = String(rowElement.textContent || '').trim();
+    const rowText = extractNormalizedElementText(rowElement);
     if (rowText.length > MAX_ICON_ROW_TEXT_LENGTH) {
       return '';
     }
@@ -1195,10 +1325,59 @@ function restoreFocusSafely(previousFocusElement) {
   }
 }
 
+// Проверяет, остался ли в DOM открытый портал системного поповера квот.
+function isNativeUsagePopoverPresent(triggerButton) {
+  return isTriggerExpanded(triggerButton) || Boolean(document.querySelector(CONTEXT_USAGE_POPOVER_SELECTOR));
+}
+
+// Снимает скрывающий CSS-флаг только после полного размонтирования поповера из DOM,
+// чтобы исключить даже кратковременное мигание во время анимации закрытия Base UI.
+function scheduleQuietAttributeRelease(triggerButton, cycleId) {
+  const startedAtMs = Date.now();
+  let hasRetriedClose = false;
+
+  const checkAndRelease = () => {
+    if (isDisposed) {
+      document.documentElement.removeAttribute(QUIET_SYNC_HTML_ATTRIBUTE);
+      return;
+    }
+    if (cycleId !== refreshCycleSequence) {
+      return;
+    }
+
+    const elapsedMs = Date.now() - startedAtMs;
+    const isStillOpen = isNativeUsagePopoverPresent(triggerButton);
+
+    if (isStillOpen && !hasRetriedClose && elapsedMs >= QUIET_RETRY_CLOSE_DELAY_MS) {
+      hasRetriedClose = true;
+      try {
+        if (isTriggerExpanded(triggerButton)) {
+          triggerButton.click();
+        }
+      } catch {
+        // Триггер мог размонтироваться при смене чата — безопасно пропускаем повторное закрытие.
+      }
+    }
+
+    if (isStillOpen && elapsedMs < QUIET_UNHIDE_MAX_WAIT_MS) {
+      setTimeout(checkAndRelease, QUIET_UNHIDE_POLL_MS);
+      return;
+    }
+
+    setTimeout(() => {
+      // Снимаем флаг только если за время паузы не начался новый цикл тихого обновления.
+      if (cycleId === refreshCycleSequence || isDisposed) {
+        document.documentElement.removeAttribute(QUIET_SYNC_HTML_ATTRIBUTE);
+      }
+    }, QUIET_UNHIDE_GRACE_MS);
+  };
+
+  setTimeout(checkAndRelease, QUIET_UNHIDE_POLL_MS);
+}
+
 // Создаёт одноразовый колбэк для тихого закрытия системного поповера квот и снятия скрывающего CSS-флага.
-function createNativePopoverCloser(triggerButton, previousFocusElement) {
+function createNativePopoverCloser(triggerButton, previousFocusElement, cycleId) {
   let isPopoverClosed = false;
-  let unhideTimerId = 0;
 
   return () => {
     if (isPopoverClosed) {
@@ -1207,10 +1386,7 @@ function createNativePopoverCloser(triggerButton, previousFocusElement) {
     isPopoverClosed = true;
 
     try {
-      const hasOpenPopover =
-        isTriggerExpanded(triggerButton) ||
-        Boolean(document.querySelector(CONTEXT_USAGE_POPOVER_SELECTOR));
-      if (hasOpenPopover) {
+      if (isNativeUsagePopoverPresent(triggerButton)) {
         triggerButton.click();
       }
     } catch {
@@ -1218,19 +1394,12 @@ function createNativePopoverCloser(triggerButton, previousFocusElement) {
     }
 
     restoreFocusSafely(previousFocusElement);
-
-    // Снимаем скрывающий атрибут с небольшой паузой, чтобы успела завершиться анимация закрытия.
-    if (!unhideTimerId) {
-      unhideTimerId = setTimeout(() => {
-        unhideTimerId = 0;
-        document.documentElement.removeAttribute(QUIET_SYNC_HTML_ATTRIBUTE);
-      }, QUIET_UNHIDE_DELAY_MS);
-    }
+    scheduleQuietAttributeRelease(triggerButton, cycleId);
   };
 }
 
 // Запускает скрытый клик по триггеру контекста и дожидается ответа RTK Query `modelQuotaApi` либо таймаута.
-function runQuietRefreshCycle(triggerButton, reduxStore, baselineTimestampMs, previousFocusElement) {
+function runQuietRefreshCycle(triggerButton, reduxStore, baselineTimestampMs, previousFocusElement, cycleId) {
   return new Promise((resolve) => {
     let isFinished = false;
     let isPendingCloseScheduled = false;
@@ -1238,7 +1407,7 @@ function runQuietRefreshCycle(triggerButton, reduxStore, baselineTimestampMs, pr
     let forceCloseTimerId = 0;
     let deadlineTimerId = 0;
 
-    const closeNativePopover = createNativePopoverCloser(triggerButton, previousFocusElement);
+    const closeNativePopover = createNativePopoverCloser(triggerButton, previousFocusElement, cycleId);
 
     const closePopoverAndClearTimer = () => {
       if (forceCloseTimerId) {
@@ -1334,11 +1503,13 @@ async function refreshQuotaQuietly(isManual) {
     lastAutoRefreshAtMs = nowMs;
   }
 
+  refreshCycleSequence += 1;
   activeRefreshPromise = runQuietRefreshCycle(
     triggerButton,
     reduxStore,
     baselineTimestampMs,
     previousFocusElement,
+    refreshCycleSequence,
   );
 
   syncDock(true);
@@ -1445,7 +1616,9 @@ function maybeAutoRefresh(quotaView) {
 function renderLoadingStateHtml(quotaView, isRefreshing) {
   const hasWaitedLong = loadingStartedAtMs > 0 && Date.now() - loadingStartedAtMs >= WAITING_FOR_CHAT_HINT_MS;
   const isWaitingForChat = !isRefreshing && !quotaView?.hasIndicator && hasWaitedLong;
-  const statusLabel = isWaitingForChat ? 'Лимиты · откройте чат' : 'Загрузка лимитов…';
+  const statusLabel = isWaitingForChat
+    ? translateUiText('Лимиты · откройте чат', 'Limits · open a chat')
+    : translateUiText('Загрузка лимитов…', 'Loading limits…');
   const waitingClass = isWaitingForChat ? ' is-waiting' : '';
 
   return (
@@ -1460,14 +1633,14 @@ function renderLoadingStateHtml(quotaView, isRefreshing) {
   );
 }
 
-// Рендерит одну ячейку метрики (метка окна `5h`/`7d`, процент, кольцо и опциональный таймер сброса).
-function renderMetricCellHtml(windowTag, bucket, shouldReserveTimerLine) {
+// Рендерит одну ячейку метрики (метка окна `5ч`/`7д` или `5h`/`7d`, процент, кольцо и опциональный таймер сброса).
+function renderMetricCellHtml(windowTag, bucket, shouldReserveTimerLine, locale) {
   if (!bucket) {
     return '<span class="ag-cr-qd-cell is-blank" aria-hidden="true"></span>';
   }
 
   const roundedPercent = Math.round(bucket.remainingPct);
-  const durationText = settings.showResetTimers ? formatCompactDuration(bucket.resetSeconds) : '';
+  const durationText = settings.showResetTimers ? formatCompactDuration(bucket.resetSeconds, locale) : '';
   const tagMarkup = windowTag ? `<span class="ag-cr-qd-tag">${windowTag}</span>` : '';
 
   let timerMarkup = '';
@@ -1486,41 +1659,46 @@ function renderMetricCellHtml(windowTag, bucket, shouldReserveTimerLine) {
 }
 
 // Рендерит одну строку группы моделей (иконка + короткое название слева, колонки 5h/7d справа).
-function renderGroupRowHtml(group, groupIndex, quotaView, shouldShow5hColumn, shouldShow7dColumn) {
+function renderGroupRowHtml(group, groupIndex, quotaView, shouldShow5hColumn, shouldShow7dColumn, locale) {
   const fiveHourBucket = shouldShow5hColumn ? group.b5h : null;
   const weeklyBucket = shouldShow7dColumn ? group.bWeek : null;
   const singleBucket = !fiveHourBucket && !weeklyBucket ? group.single : null;
   const isActiveGroup = Boolean(quotaView.activeGroupName && quotaView.activeGroupName === group.groupName);
+  const windowLabels = locale === 'ru' ? WINDOW_LABELS_BY_LOCALE.ru : WINDOW_LABELS_BY_LOCALE.en;
 
   const hasVisibleTimer = Boolean(
     settings.showResetTimers &&
     (
-      (fiveHourBucket && formatCompactDuration(fiveHourBucket.resetSeconds)) ||
-      (weeklyBucket && formatCompactDuration(weeklyBucket.resetSeconds)) ||
-      (singleBucket && formatCompactDuration(singleBucket.resetSeconds))
+      (fiveHourBucket && formatCompactDuration(fiveHourBucket.resetSeconds, locale)) ||
+      (weeklyBucket && formatCompactDuration(weeklyBucket.resetSeconds, locale)) ||
+      (singleBucket && formatCompactDuration(singleBucket.resetSeconds, locale))
     ),
   );
 
   let metricCellsHtml = '';
   if (shouldShow5hColumn || shouldShow7dColumn) {
-    const fiveHourHtml = shouldShow5hColumn ? renderMetricCellHtml('5h', fiveHourBucket, hasVisibleTimer) : '';
-    const weeklyHtml = shouldShow7dColumn ? renderMetricCellHtml('7d', weeklyBucket, hasVisibleTimer) : '';
+    const fiveHourHtml = shouldShow5hColumn
+      ? renderMetricCellHtml(windowLabels.fiveHour, fiveHourBucket, hasVisibleTimer, locale)
+      : '';
+    const weeklyHtml = shouldShow7dColumn
+      ? renderMetricCellHtml(windowLabels.weekly, weeklyBucket, hasVisibleTimer, locale)
+      : '';
     metricCellsHtml = `${fiveHourHtml}${weeklyHtml}`;
   } else if (singleBucket) {
-    metricCellsHtml = renderMetricCellHtml('', singleBucket, hasVisibleTimer);
+    metricCellsHtml = renderMetricCellHtml('', singleBucket, hasVisibleTimer, locale);
   }
 
   const activeRowClass = isActiveGroup ? ' is-active' : '';
   return (
     `<div class="ag-cr-qd-row${activeRowClass}">` +
-      `<span class="ag-cr-qd-name">${buildPoolIconSvg(group.groupName, `d${groupIndex}`)}<span>${escapeHtml(formatShortPoolLabel(group.groupName))}</span></span>` +
+      `<span class="ag-cr-qd-name">${buildPoolIconSvg(group.groupName, `d${groupIndex}`)}<span>${escapeHtml(formatShortPoolLabel(group.groupName, locale))}</span></span>` +
       `<span class="ag-cr-qd-metrics">${metricCellsHtml}</span>` +
     '</div>'
   );
 }
 
 // Собирает итоговый HTML виджета: полосу загрузки или полную таблицу лимитов по группам моделей.
-function renderDockHtml(quotaView) {
+function renderDockHtml(quotaView, locale) {
   const groups = quotaView?.groups || [];
   const isRefreshing = Boolean(activeRefreshPromise);
 
@@ -1536,7 +1714,7 @@ function renderDockHtml(quotaView) {
 
   const rowsHtml = groups
     .map((group, groupIndex) => (
-      renderGroupRowHtml(group, groupIndex, quotaView, shouldShow5hColumn, shouldShow7dColumn)
+      renderGroupRowHtml(group, groupIndex, quotaView, shouldShow5hColumn, shouldShow7dColumn, locale)
     ))
     .join('');
 
@@ -1610,16 +1788,18 @@ function syncDock(isForced) {
   maybeAutoRefresh(quotaView);
   updateFastBootstrapTimer(quotaView.needsDualSync);
 
+  const locale = getActiveLocale();
   const hasWaitedLong =
     quotaView.groups.length === 0 &&
     loadingStartedAtMs > 0 &&
     Date.now() - loadingStartedAtMs >= WAITING_FOR_CHAT_HINT_MS;
   const isWaitingForChat = hasWaitedLong && !quotaView.hasIndicator;
-  const nextSignature = buildRenderSignature(quotaView, isWaitingForChat);
+  const nextSignature = buildRenderSignature(quotaView, isWaitingForChat, locale);
 
   if (isForced || nextSignature !== lastRenderSignature) {
     lastRenderSignature = nextSignature;
-    dockElement.innerHTML = renderDockHtml(quotaView);
+    dockElement.setAttribute('title', translateUiText('Обновить лимиты', 'Refresh limits'));
+    dockElement.innerHTML = renderDockHtml(quotaView, locale);
   }
 }
 
@@ -1635,7 +1815,7 @@ ctx.slots.registerSidebarFooter({
     dock.className = 'ag-cr-qd-dock';
     dock.setAttribute('role', 'button');
     dock.setAttribute('tabindex', '0');
-    dock.setAttribute('title', 'Обновить лимиты');
+    dock.setAttribute('title', translateUiText('Обновить лимиты', 'Refresh limits'));
 
     dock.addEventListener('click', (event) => {
       event.stopPropagation();
@@ -1699,6 +1879,13 @@ ctx.addEventListener(document, 'visibilitychange', () => {
 ctx.settings.onChange((nextSettings) => {
   settings = { ...nextSettings };
   syncDock(true);
+});
+
+// Реактивно перерисовываем метки, таймеры и подсказки при переключении языка Antigravity.
+ctx.i18n?.onChange?.(() => {
+  if (!isDisposed) {
+    syncDock(true);
+  }
 });
 
 ctx.setInterval(() => {

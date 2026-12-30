@@ -55,7 +55,7 @@ html[data-ag-cr-sep-dragging="1"] body {
   display: inline-flex;
   align-items: center;
   min-width: 0;
-  max-width: 196px;
+  max-width: 224px;
   flex: 0 1 auto;
 }
 
@@ -215,11 +215,11 @@ html[data-ag-cr-sep-dragging="1"] body {
 }
 
 .ag-cr-sep-popup.is-planner-menu {
-  min-width: 216px;
+  min-width: 232px;
 }
 
 .ag-cr-sep-popup.is-effort-menu {
-  min-width: 168px;
+  min-width: 184px;
 }
 
 /* Шапка меню (как нативные «Model  ↻» и «Thinking effort  ⓘ») */

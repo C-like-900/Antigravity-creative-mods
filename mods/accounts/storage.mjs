@@ -26,6 +26,8 @@ const CURRENT_ACCOUNT_FILE_NAME = 'current_account.json';
 const UI_PREFERENCES_FILE_NAME = 'ui-preferences.json';
 const QUOTA_CACHE_FILE_NAME = 'accounts-cache.json';
 const OAUTH_CONFIG_FILE_NAME = 'oauth-client.enc.json';
+const APPDATA_OAUTH_DIR_NAME = 'Antigravity Creative';
+const APPDATA_OAUTH_FILE_NAME = 'accounts-oauth.json';
 
 const ENV_OAUTH_CLIENT_ID = 'AG_CREATIVE_OAUTH_CLIENT_ID';
 const ENV_OAUTH_CLIENT_SECRET = 'AG_CREATIVE_OAUTH_CLIENT_SECRET';
@@ -343,7 +345,7 @@ export function updateAntigravityAppStorageEmail(email) {
 function sanitizeUiPreferences(rawInput) {
   const source = rawInput && typeof rawInput === 'object' ? rawInput : {};
   const preset = ALLOWED_THEME_PRESETS.has(source.preset) ? source.preset : 'auto';
-  const lang = source.lang === 'en' || source.lang === 'ru' ? source.lang : null;
+  const lang = source.lang === 'auto' || source.lang === 'en' || source.lang === 'ru' ? source.lang : null;
   const hostTheme = source.hostTheme === 'light' || source.hostTheme === 'dark' ? source.hostTheme : null;
 
   let hostBg = null;
@@ -486,20 +488,61 @@ function maskOAuthClientId(clientId) {
 }
 
 /**
- * Читает и расшифровывает локально сохранённые OAuth-учётные данные из `<dataDir>/oauth-client.enc.json`.
+ * Проверяет, относится ли `dataDir` к реальному профилю пользователя (`~/.gemini/antigravity`),
+ * чтобы изолированные тесты во временных папках не подхватывали файлы из AppData.
  */
-export function readLocalOAuthCredentials(dataDir) {
+function isUserHomeDataDir(dataDir) {
   if (!dataDir) {
+    return false;
+  }
+
+  const normalizedDataDir = path.resolve(dataDir).toLowerCase();
+  const normalizedHomeRoot = path.resolve(os.homedir(), '.gemini', 'antigravity').toLowerCase();
+  return (
+    normalizedDataDir === normalizedHomeRoot ||
+    normalizedDataDir.startsWith(`${normalizedHomeRoot}${path.sep}`)
+  );
+}
+
+/**
+ * Возвращает общий путь хранилища Antigravity Creative (`~/.gemini/antigravity/creative/data/accounts-store`),
+ * чтобы OAuth-настройки не терялись при переключении между `PLUGIN_DATA` и обычным режимом.
+ */
+function resolveSharedCreativeAccountsDir() {
+  return path.join(os.homedir(), '.gemini', 'antigravity', 'creative', 'data', 'accounts-store');
+}
+
+/**
+ * Возвращает путь к локальному файлу OAuth-конфига в пользовательском AppData / Config ОС
+ * (вне исходников мода и репозитория GitHub).
+ */
+export function resolveAppDataOAuthFilePath() {
+  if (process.platform === 'win32') {
+    const appDataRoot = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
+    return path.join(appDataRoot, APPDATA_OAUTH_DIR_NAME, APPDATA_OAUTH_FILE_NAME);
+  }
+  if (process.platform === 'darwin') {
+    return path.join(os.homedir(), 'Library', 'Application Support', APPDATA_OAUTH_DIR_NAME, APPDATA_OAUTH_FILE_NAME);
+  }
+  const xdgConfig = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+  return path.join(xdgConfig, APPDATA_OAUTH_DIR_NAME, APPDATA_OAUTH_FILE_NAME);
+}
+
+/**
+ * Читает и расшифровывает локально сохранённые OAuth-учётные данные из указанной папки `<targetDir>/oauth-client.enc.json`.
+ */
+function readEncryptedOAuthFromDir(targetDir) {
+  if (!targetDir) {
     return null;
   }
 
-  const configPath = path.join(dataDir, OAUTH_CONFIG_FILE_NAME);
+  const configPath = path.join(targetDir, OAUTH_CONFIG_FILE_NAME);
   if (!fs.existsSync(configPath)) {
     return null;
   }
 
   try {
-    const storageKey = getOrCreateStorageKey(dataDir);
+    const storageKey = getOrCreateStorageKey(targetDir);
     const decrypted = decryptAccountFile(configPath, storageKey);
     const clientId = sanitizeOAuthValue(decrypted?.clientId);
     const clientSecret = sanitizeOAuthValue(decrypted?.clientSecret);
@@ -511,6 +554,54 @@ export function readLocalOAuthCredentials(dataDir) {
     return { clientId, clientSecret, updatedAtMs };
   } catch {
     // Повреждённый файл OAuth-кредов не должен ломать загрузку дашборда
+    return null;
+  }
+}
+
+/**
+ * Читает локально сохранённые зашифрованные OAuth-учётные данные из текущей папки мода
+ * или общего локального хранилища Antigravity Creative.
+ */
+export function readLocalOAuthCredentials(dataDir) {
+  const fromCurrentDir = readEncryptedOAuthFromDir(dataDir);
+  if (fromCurrentDir) {
+    return fromCurrentDir;
+  }
+
+  if (isUserHomeDataDir(dataDir)) {
+    const sharedDir = resolveSharedCreativeAccountsDir();
+    if (path.resolve(sharedDir).toLowerCase() !== path.resolve(dataDir).toLowerCase()) {
+      return readEncryptedOAuthFromDir(sharedDir);
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Читает опциональный локальный JSON-файл OAuth-кредов из системного AppData пользователя
+ * (`%APPDATA%/Antigravity Creative/accounts-oauth.json`).
+ */
+export function readAppDataOAuthCredentials(dataDir) {
+  if (dataDir && !isUserHomeDataDir(dataDir)) {
+    return null;
+  }
+
+  const appDataPath = resolveAppDataOAuthFilePath();
+  if (!fs.existsSync(appDataPath)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(fs.readFileSync(appDataPath, 'utf8'));
+    const clientId = sanitizeOAuthValue(parsed?.clientId || parsed?.client_id);
+    const clientSecret = sanitizeOAuthValue(parsed?.clientSecret || parsed?.client_secret);
+    if (!clientId || !clientSecret) {
+      return null;
+    }
+    return { clientId, clientSecret };
+  } catch {
+    // Повреждённый или пустой файл в AppData безопасно игнорируем
     return null;
   }
 }
@@ -530,7 +621,9 @@ export function readEnvOAuthCredentials() {
 
 /**
  * Разрешает активную пару OAuth Client ID / Client Secret:
- * сначала локальное зашифрованное хранилище, затем переменные окружения.
+ * 1) локальное зашифрованное хранилище (`<dataDir>` / общее хранилище Creative);
+ * 2) пользовательский файл в системном AppData;
+ * 3) переменные окружения.
  * Используется строго внутри Node.js-бэкенда и никогда не передаётся в renderer.js.
  */
 export function resolveOAuthCredentials(dataDir) {
@@ -542,6 +635,17 @@ export function resolveOAuthCredentials(dataDir) {
       clientId: localCredentials.clientId,
       clientSecret: localCredentials.clientSecret,
       updatedAtMs: localCredentials.updatedAtMs,
+    };
+  }
+
+  const appDataCredentials = readAppDataOAuthCredentials(dataDir);
+  if (appDataCredentials) {
+    return {
+      configured: true,
+      source: 'appdata',
+      clientId: appDataCredentials.clientId,
+      clientSecret: appDataCredentials.clientSecret,
+      updatedAtMs: null,
     };
   }
 
@@ -578,6 +682,7 @@ export function hasOAuthCredentials(dataDir) {
  */
 export function getOAuthConfigStatus(dataDir) {
   const localCredentials = readLocalOAuthCredentials(dataDir);
+  const appDataCredentials = readAppDataOAuthCredentials(dataDir);
   const envCredentials = readEnvOAuthCredentials();
   const resolved = resolveOAuthCredentials(dataDir);
 
@@ -585,8 +690,9 @@ export function getOAuthConfigStatus(dataDir) {
     configured: resolved.configured,
     source: resolved.source,
     hasLocalStore: Boolean(localCredentials),
+    hasAppDataFile: Boolean(appDataCredentials),
     hasEnvFallback: Boolean(envCredentials),
-    clientId: localCredentials?.clientId || '',
+    clientId: localCredentials?.clientId || appDataCredentials?.clientId || '',
     clientIdMasked: resolved.clientId ? maskOAuthClientId(resolved.clientId) : '',
     hasSecret: Boolean(resolved.clientSecret),
     secretMasked: resolved.clientSecret ? '••••••••••••' : '',
@@ -595,8 +701,17 @@ export function getOAuthConfigStatus(dataDir) {
 }
 
 /**
+ * Шифрует и сохраняет OAuth-креды в `<targetDir>/oauth-client.enc.json`.
+ */
+function writeEncryptedOAuthToDir(targetDir, payload) {
+  const storageKey = getOrCreateStorageKey(targetDir);
+  const wrapper = buildEncryptedWrapper(storageKey, payload, 'oauth_client');
+  writeJsonAtomic(path.join(targetDir, OAUTH_CONFIG_FILE_NAME), wrapper);
+}
+
+/**
  * Валидирует, шифрует (AES-256-GCM) и атомарно сохраняет OAuth Client ID / Client Secret
- * в приватном локальном хранилище пользователя.
+ * в приватном локальном хранилище пользователя (и зеркалирует в общий каталог Creative).
  */
 export function saveLocalOAuthCredentials(dataDir, { clientId, clientSecret } = {}) {
   const existingLocal = readLocalOAuthCredentials(dataDir);
@@ -611,16 +726,25 @@ export function saveLocalOAuthCredentials(dataDir, { clientId, clientSecret } = 
     throw new Error('Invalid or empty OAuth Client Secret');
   }
 
-  const storageKey = getOrCreateStorageKey(dataDir);
   const payload = {
     clientId: cleanClientId,
     clientSecret: finalSecret,
     updatedAtMs: Date.now(),
   };
 
-  const wrapper = buildEncryptedWrapper(storageKey, payload, 'oauth_client');
-  const configPath = path.join(dataDir, OAUTH_CONFIG_FILE_NAME);
-  writeJsonAtomic(configPath, wrapper);
+  writeEncryptedOAuthToDir(dataDir, payload);
+
+  // Зеркалируем в общий локальный каталог Creative, чтобы конфиг не терялся между режимами запуска
+  if (isUserHomeDataDir(dataDir)) {
+    const sharedDir = resolveSharedCreativeAccountsDir();
+    if (path.resolve(sharedDir).toLowerCase() !== path.resolve(dataDir).toLowerCase()) {
+      try {
+        writeEncryptedOAuthToDir(sharedDir, payload);
+      } catch {
+        // Зеркалирование в общий каталог опционально — основная копия уже сохранена
+      }
+    }
+  }
 
   return getOAuthConfigStatus(dataDir);
 }
@@ -629,8 +753,19 @@ export function saveLocalOAuthCredentials(dataDir, { clientId, clientSecret } = 
  * Удаляет локально сохранённый зашифрованный файл OAuth-кредов.
  */
 export function clearLocalOAuthCredentials(dataDir) {
-  if (dataDir) {
-    const configPath = path.join(dataDir, OAUTH_CONFIG_FILE_NAME);
+  const dirsToClean = [dataDir];
+  if (isUserHomeDataDir(dataDir)) {
+    const sharedDir = resolveSharedCreativeAccountsDir();
+    if (path.resolve(sharedDir).toLowerCase() !== path.resolve(dataDir).toLowerCase()) {
+      dirsToClean.push(sharedDir);
+    }
+  }
+
+  for (const targetDir of dirsToClean) {
+    if (!targetDir) {
+      continue;
+    }
+    const configPath = path.join(targetDir, OAUTH_CONFIG_FILE_NAME);
     if (fs.existsSync(configPath)) {
       fs.rmSync(configPath, { force: true });
     }

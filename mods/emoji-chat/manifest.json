@@ -1,9 +1,9 @@
 {
   "id": "emoji-chat",
   "name": "Emoji Chat",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "author": "Antigravity Creative",
-  "description": "Автоматически подбирает подходящий эмодзи по контексту чата и показывает его через аккуратный разделитель перед названием в сайдбаре и шапке. Мгновенно переосмысляет эмодзи при переименовании или по кнопке «Change Emoji» в меню чата.",
+  "description": "Автоматически подбирает подходящий эмодзи по контексту чата и показывает его через аккуратный разделитель перед названием в сайдбаре и шапке. Мгновенно переосмысляет эмодзи при переименовании или по кнопке «Сменить эмодзи» в меню чата.",
   "icon": "icon.svg",
   "iconFit": "cover",
   "defaultEnabled": true,
@@ -21,7 +21,7 @@
     {
       "type": "section",
       "label": "Оформление разделителя",
-      "description": "Эмодзи подбирается и переосмысляется автоматически по контексту чата (или повторно через «Change Emoji» в меню чата). Здесь настраивается только разделитель и отображение."
+      "description": "Эмодзи подбирается и переосмысляется автоматически по контексту чата (или повторно через «Сменить эмодзи» в меню чата). Здесь настраивается только разделитель и отображение."
     },
     {
       "key": "separatorStyle",
@@ -55,5 +55,37 @@
       "description": "Отображать автоматический эмодзи также рядом с названием активного чата в верхней строке навигации.",
       "default": true
     }
-  ]
+  ],
+  "i18n": {
+    "en": {
+      "description": "Automatically picks a contextual emoji for each chat and displays it with a clean separator in the sidebar and header. Instantly rethinks the emoji on rename or via \"Change Emoji\" in the chat menu.",
+      "sections": {
+        "Оформление разделителя": {
+          "label": "Separator Style",
+          "description": "Emojis are chosen and updated automatically from chat context (or re-rolled via \"Change Emoji\" in the chat menu). Only the separator and placement are configured here."
+        }
+      },
+      "settings": {
+        "separatorStyle": {
+          "label": "Separator",
+          "description": "Divider shown between the automatic emoji and the chat title.",
+          "options": {
+            "dot": "· Dot",
+            "pipe": "│ Pipe",
+            "dash": "— Dash",
+            "colon": ": Colon",
+            "space": "Space"
+          }
+        },
+        "dimSeparator": {
+          "label": "Muted separator",
+          "description": "Softens the separator contrast so it doesn't distract from the chat title."
+        },
+        "showInHeader": {
+          "label": "Show in chat header",
+          "description": "Also display the automatic emoji next to the active chat title in the top navigation bar."
+        }
+      }
+    }
+  }
 }

@@ -24,7 +24,7 @@ function createEmojiChatCore() {
   const DEFAULT_MAX_AVOID_HISTORY = 8;
 
   const PLACEHOLDER_TITLE_RE =
-    /^(?:new\s+(?:conversation|chat)|untitled(?:\s+(?:conversation|chat))?|новый\s+(?:диалог|чат)|без\s+названия|generating\.{0,3}|loading\.{0,3}|\.{2,}|…+|新对话|新しい会話)$/i;
+    /^(?:new\s+(?:conversation|chat|thread)|untitled(?:\s+(?:conversation|chat))?|новый\s+(?:разговор|диалог|чат)|без\s+названия|(?:generating|loading|creating|генерация|создание|загрузка)(?:\.{1,3}|…)?|\.{2,}|…+|新对话|新しい会話)$/iu;
 
   const SEPARATOR_SPECS = {
     dot: { char: '·', className: 'ag-cr-ec-sep-dot' },
@@ -240,8 +240,17 @@ const PREFIX_ATTR = 'data-ag-cr-ec-prefix';
 const MENU_ITEM_ATTR = 'data-ag-cr-ec-menu-item';
 const POP_CLASS = 'ag-cr-ec-pop';
 const RETHINKING_CLASS = 'ag-cr-ec-rethinking';
-const CHANGE_EMOJI_LABEL = 'Change Emoji';
 const SVG_NS = 'http://www.w3.org/2000/svg';
+
+/**
+ * Возвращает локализованную подпись пункта меню в соответствии с активным языком Antigravity.
+ */
+function getChangeEmojiLabel() {
+  if (typeof ctx.i18n?.t === 'function') {
+    return ctx.i18n.t('Сменить эмодзи', 'Change Emoji');
+  }
+  return ctx.state?.getLocale?.() === 'ru' ? 'Сменить эмодзи' : 'Change Emoji';
+}
 
 const BATCH_DEBOUNCE_MS = 120;
 const SINGLE_CHAT_DEBOUNCE_MS = 45;
@@ -435,10 +444,27 @@ function resolveChatDescriptor(cascadeId, rowElement = null) {
 }
 
 /**
+ * Находит контейнер верхней строки навигации (breadcrumb) независимо от языка интерфейса Antigravity:
+ * приоритетно по `data-testid="breadcrumb-segment"`, с резервом по EN/RU `aria-label`.
+ */
+function findHeaderBreadcrumbNav() {
+  const firstSegment = document.querySelector('[data-testid="breadcrumb-segment"]');
+  if (firstSegment && firstSegment.isConnected) {
+    const parentNav = firstSegment.closest('nav');
+    if (parentNav && parentNav.isConnected) {
+      return parentNav;
+    }
+  }
+  const fallbackNav = document.querySelector(
+    'nav[aria-label="Breadcrumb"], nav[aria-label*="навигац" i], nav[aria-label*="крошк" i]',
+  );
+  return fallbackNav && fallbackNav.isConnected ? fallbackNav : null;
+}
+
+/**
  * Находит сегмент названия активного чата в верхней строке навигации (Breadcrumb).
  */
-function findHeaderBreadcrumbTarget() {
-  const breadcrumbNav = document.querySelector('nav[aria-label="Breadcrumb"]');
+function findHeaderBreadcrumbTarget(breadcrumbNav = findHeaderBreadcrumbNav()) {
   if (!breadcrumbNav || !breadcrumbNav.isConnected) {
     return null;
   }
@@ -860,7 +886,7 @@ function createChangeEmojiMenuItem(renameItem, { menuEl, cascadeId, rowElement, 
   const iconEl = createChangeEmojiIconElement();
   const labelEl = document.createElement('span');
   labelEl.className = 'truncate';
-  labelEl.textContent = CHANGE_EMOJI_LABEL;
+  labelEl.textContent = getChangeEmojiLabel();
 
   itemEl.appendChild(iconEl);
   itemEl.appendChild(labelEl);
@@ -955,8 +981,13 @@ function syncConversationMenus() {
     const existingItem = menuEl.querySelector(`[${MENU_ITEM_ATTR}="1"]`);
     if (existingItem) {
       if (existingItem.dataset.ecCascadeId === menuCtx.cascadeId) {
+        const expectedLabel = getChangeEmojiLabel();
+        const labelSpan = existingItem.querySelector('span.truncate');
         isMutatingOwnDom = true;
         try {
+          if (labelSpan && labelSpan.textContent !== expectedLabel) {
+            labelSpan.textContent = expectedLabel;
+          }
           if (isDisabled) {
             existingItem.setAttribute('data-disabled', '');
             existingItem.setAttribute('aria-disabled', 'true');
@@ -1276,7 +1307,7 @@ function syncSidebarRow(rowElement, { editingCascadeId, summaryMaps, nowMs, anim
  * Синхронизирует префикс эмодзи для названия активного чата в шапке (breadcrumb).
  */
 function syncHeaderBreadcrumb({ activeCascadeId, editingCascadeId, summaryMaps, nowMs, animatedCascadeIds }) {
-  const breadcrumbNav = document.querySelector('nav[aria-label="Breadcrumb"]');
+  const breadcrumbNav = findHeaderBreadcrumbNav();
   if (!breadcrumbNav || !breadcrumbNav.isConnected) {
     return;
   }
@@ -1286,7 +1317,7 @@ function syncHeaderBreadcrumb({ activeCascadeId, editingCascadeId, summaryMaps, 
     return;
   }
 
-  const target = findHeaderBreadcrumbTarget();
+  const target = findHeaderBreadcrumbTarget(breadcrumbNav);
   if (!target || target.editing || editingCascadeId === activeCascadeId || !target.titleSpan) {
     removePrefixIn(breadcrumbNav);
     return;
@@ -1383,7 +1414,7 @@ function ensureDomObservers() {
     );
   }
 
-  const breadcrumbNav = document.querySelector('nav[aria-label="Breadcrumb"]');
+  const breadcrumbNav = findHeaderBreadcrumbNav();
   const headerContainer = breadcrumbNav?.parentElement || breadcrumbNav || null;
   if (headerContainer && headerContainer !== observedBreadcrumbEl) {
     try {
@@ -1615,6 +1646,14 @@ ctx.settings.onChange((nextSettings) => {
   settings = { ...nextSettings };
   syncAllDom(null);
 });
+
+if (typeof ctx.i18n?.onChange === 'function') {
+  ctx.i18n.onChange(() => {
+    if (!isDisposed) {
+      syncConversationMenus();
+    }
+  });
+}
 
 ctx.setInterval(() => {
   if (isDisposed || document.hidden) {

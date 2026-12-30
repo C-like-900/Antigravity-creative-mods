@@ -190,6 +190,8 @@ function annotateQuotaWindow(windowData, nowMs) {
     percentage: windowData.percentage,
     resetAtMs: windowData.resetAtMs,
     observedAtMs: windowData.observedAtMs ?? null,
+    source: windowData.source || null,
+    ...(windowData.inferred ? { inferred: true } : {}),
     expired: isExpired,
   };
 }
@@ -217,56 +219,41 @@ function normalizeCreditsList(rawCredits, cachedCredits) {
 }
 
 /**
- * Вычисляет минимальный живой процент Gemini среди актуальных моделей,
- * чтобы отбрасывать устаревший кэш после досрочного сброса лимитов Google.
+ * Отбрасывает старые синтетические `100%` без `resetAtMs`, которые прежние версии
+ * могли ошибочно записать для недельного окна Gemini без авторитетного источника (`redux` / `api-summary`).
  */
-function computeLiveGeminiFloorFromNormalizedModels(liveModels, nowMs) {
-  let liveFloor = null;
-
-  for (const modelItem of liveModels) {
-    if (modelItem.group !== 'gemini') {
-      continue;
-    }
-    if (modelItem.resetAtMs && modelItem.resetAtMs <= nowMs) {
-      continue;
-    }
-    if (liveFloor === null || modelItem.percentage < liveFloor) {
-      liveFloor = modelItem.percentage;
-    }
-  }
-
-  return liveFloor;
+function isLegacyFabricatedGeminiWeekly(family, slot, percentage, resetAtMs, source) {
+  const isAuthoritativeSource = source === 'redux' || source === 'api-summary';
+  return family === 'gemini' && slot === 'weekly' && percentage === 100 && !resetAtMs && !isAuthoritativeSource;
 }
 
 /**
  * Собирает согласованные 5h и недельные окна для одного аккаунта,
- * объединяя свежую сводку, модели и кэш без просроченных или противоречивых значений.
+ * объединяя свежую сводку, модели и кэш без просроченных или выдуманных значений.
  */
 function resolveAccountQuotaWindows({
   summaryData,
-  liveModels,
   mergedModels,
   cachedWindows,
   lastUpdatedAtMs,
   nowMs,
 }) {
-  const liveGeminiFloor = computeLiveGeminiFloorFromNormalizedModels(liveModels, nowMs);
   const fallbackWindows = deriveFallbackWindowsFromModels(mergedModels, nowMs);
 
-  const isConsistentWindow = (windowData, floorPercentage) => {
+  const isValidWindow = (windowData, family, slot) => {
     if (!windowData || typeof windowData.percentage !== 'number' || windowData.inferred) {
       return false;
     }
     if (windowData.resetAtMs && windowData.resetAtMs <= nowMs) {
       return false;
     }
-    if (floorPercentage !== null && windowData.percentage < floorPercentage) {
+    if (isLegacyFabricatedGeminiWeekly(family, slot, windowData.percentage, windowData.resetAtMs, windowData.source)) {
       return false;
     }
     return true;
   };
 
-  const toSummaryWindow = (summaryBucket, floorPercentage) => {
+  const toSummaryWindow = (summaryBucket, family, slot) => {
     if (!summaryBucket || typeof summaryBucket.percentage !== 'number') {
       return null;
     }
@@ -274,53 +261,48 @@ function resolveAccountQuotaWindows({
     if (resetAtMs && resetAtMs <= nowMs) {
       return null;
     }
-    if (floorPercentage !== null && summaryBucket.percentage < floorPercentage) {
+    const source = summaryBucket.source || null;
+    if (isLegacyFabricatedGeminiWeekly(family, slot, summaryBucket.percentage, resetAtMs, source)) {
       return null;
     }
+    const bucketObservedMs = cloudCodeApi.normalizeEpochMs(summaryBucket.observed_at) || lastUpdatedAtMs || null;
     return {
       percentage: summaryBucket.percentage,
       resetAtMs,
-      observedAtMs: lastUpdatedAtMs || null,
+      observedAtMs: bucketObservedMs,
+      source,
     };
   };
 
-  const pickBestWindow = (summaryBucket, fallbackWindow, cachedWindow, floorPercentage) => {
-    const fromSummary = toSummaryWindow(summaryBucket, floorPercentage);
+  const pickBestWindow = (summaryBucket, fallbackWindow, cachedWindow, family, slot) => {
+    const fromSummary = toSummaryWindow(summaryBucket, family, slot);
     if (fromSummary) {
       return fromSummary;
     }
-    if (isConsistentWindow(fallbackWindow, floorPercentage)) {
-      return fallbackWindow;
+    if (isValidWindow(fallbackWindow, family, slot)) {
+      return { ...fallbackWindow, source: fallbackWindow.source || 'api' };
     }
-    if (isConsistentWindow(cachedWindow, floorPercentage)) {
+    if (isValidWindow(cachedWindow, family, slot)) {
       return cachedWindow;
     }
     return null;
   };
 
   const resolveFamilyWindows = (family) => {
-    const floorPercentage = family === 'gemini' ? liveGeminiFloor : null;
     const fiveHour = pickBestWindow(
       summaryData?.[family]?.fiveHour,
       fallbackWindows[family].fiveHour,
       cachedWindows?.[family]?.fiveHour,
-      floorPercentage
+      family,
+      'fiveHour'
     );
-    let weekly = pickBestWindow(
+    const weekly = pickBestWindow(
       summaryData?.[family]?.weekly,
       fallbackWindows[family].weekly,
       cachedWindows?.[family]?.weekly,
-      floorPercentage
+      family,
+      'weekly'
     );
-
-    if (family === 'gemini' && !weekly && floorPercentage === 100) {
-      weekly = {
-        percentage: 100,
-        resetAtMs: null,
-        observedAtMs: lastUpdatedAtMs || null,
-      };
-    }
-
     return { fiveHour, weekly };
   };
 
@@ -399,41 +381,50 @@ export async function bootstrapAccountsIfEmpty(dataDir) {
 
 /**
  * Преобразует запись из Windows Credential Manager в зашифрованный аккаунт и подтягивает квоты.
+ * При повторном импорте того же email сохраняет существующие метаданные и кэш квот.
  */
 async function importCredentialAccount(dataDir, savedCredential) {
   const jwtClaims = windowsCredentials.decodeJwtPayload(savedCredential.id_token);
   const email = String(savedCredential.id_token_email || jwtClaims?.email || '').trim();
   if (!email) {
-    return;
+    return null;
   }
 
-  const accountId = crypto.createHash('md5').update(email.toLowerCase()).digest('hex');
-  const fileName = `${ACCOUNT_FILE_PREFIX}${accountId}${ACCOUNT_FILE_EXTENSION}`;
+  const existingEntries = storage.readAllAccounts(dataDir);
+  const existingEntry = existingEntries.find(
+    (entry) => String(entry.data?.email || '').trim().toLowerCase() === email.toLowerCase()
+  );
+  const existingData = existingEntry?.data || null;
+
+  const accountId = existingData?.id || crypto.createHash('md5').update(email.toLowerCase()).digest('hex');
+  const fileName = existingEntry?.fileName || `${ACCOUNT_FILE_PREFIX}${accountId}${ACCOUNT_FILE_EXTENSION}`;
   const nowSec = Math.floor(Date.now() / 1_000);
   const tokenExpirySec = savedCredential.token.expiry
     ? Math.floor(new Date(savedCredential.token.expiry).getTime() / 1_000)
     : nowSec + DEFAULT_TOKEN_EXPIRY_SECONDS;
 
   const accountRecord = {
+    ...(existingData || {}),
     id: accountId,
     email,
-    name: jwtClaims?.name || null,
-    created_at: nowSec,
+    name: jwtClaims?.name || existingData?.name || null,
+    created_at: existingData?.created_at || nowSec,
     last_used: nowSec,
     last_switched_at: nowSec,
     disabled: false,
     pending_oauth: false,
     token: {
-      access_token: savedCredential.token.access_token,
-      refresh_token: savedCredential.token.refresh_token,
+      ...(existingData?.token || {}),
+      access_token: savedCredential.token.access_token || existingData?.token?.access_token || '',
+      refresh_token: savedCredential.token.refresh_token || existingData?.token?.refresh_token || '',
       expires_in: DEFAULT_TOKEN_EXPIRY_SECONDS,
       expiry_timestamp: tokenExpirySec,
-      token_type: savedCredential.token.token_type || 'Bearer',
-      id_token: savedCredential.id_token || null,
+      token_type: savedCredential.token.token_type || existingData?.token?.token_type || 'Bearer',
+      id_token: savedCredential.id_token || existingData?.token?.id_token || null,
       email,
       oauth_client_key: 'antigravity_enterprise',
     },
-    quota: null,
+    quota: existingData?.quota || null,
   };
 
   storage.writeEncryptedAccount(dataDir, fileName, accountRecord);
@@ -443,6 +434,58 @@ async function importCredentialAccount(dataDir, savedCredential) {
     await cloudCodeApi.fetchAccountQuota(dataDir, { fileName, data: accountRecord });
   } catch {
     // Первичное обновление квот при импорте выполняется best-effort
+  }
+
+  return accountRecord;
+}
+
+/**
+ * Импортирует текущую активную сессию Antigravity из Windows Credential Manager (`gemini:antigravity`),
+ * не требуя настройки OAuth Client ID / Client Secret.
+ */
+export async function importCurrentAccount({
+  platform = 'antigravity',
+  dataDir: hostDataDir,
+} = {}) {
+  const safePlatform = resolveSafePlatform(platform);
+  const { dataDir } = storage.resolveAccountPaths(hostDataDir);
+
+  try {
+    const savedCredential = await windowsCredentials.readWindowsCredential(
+      windowsCredentials.ANTIGRAVITY_CREDENTIAL_TARGET
+    );
+    if (!savedCredential?.token?.access_token && !savedCredential?.token?.refresh_token) {
+      const state = await getDashboardState({ platform: safePlatform, dataDir: hostDataDir });
+      return {
+        ok: false,
+        error: 'No active Antigravity session found in Windows Credential Manager',
+        state,
+      };
+    }
+
+    const importedAccount = await importCredentialAccount(dataDir, savedCredential);
+    const state = await getDashboardState({ platform: safePlatform, dataDir: hostDataDir });
+    if (!importedAccount) {
+      return {
+        ok: false,
+        error: 'Could not read account email from active Antigravity session',
+        state,
+      };
+    }
+
+    return {
+      ok: true,
+      accountId: importedAccount.id,
+      email: importedAccount.email,
+      state,
+    };
+  } catch (error) {
+    const state = await getDashboardState({ platform: safePlatform, dataDir: hostDataDir });
+    return {
+      ok: false,
+      error: error?.message || String(error),
+      state,
+    };
   }
 }
 
@@ -761,10 +804,10 @@ async function syncFreshTokenFromWindowsCredential(dataDir, accountEntry) {
 /**
  * Запускает локальный OAuth-сервер и открывает браузер для подключения нового Google-аккаунта.
  */
-export async function startOAuthLogin({ dataDir: hostDataDir } = {}) {
+export async function startOAuthLogin({ lang = 'ru', dataDir: hostDataDir } = {}) {
   const { dataDir } = storage.resolveAccountPaths(hostDataDir);
   try {
-    const oauthResult = await oauthServer.startOAuthLogin(dataDir);
+    const oauthResult = await oauthServer.startOAuthLogin(dataDir, { lang });
     return {
       ok: true,
       connected: true,

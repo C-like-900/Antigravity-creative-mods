@@ -2,10 +2,14 @@
 // Extra Send — мод расширенной отправки сообщений для Antigravity Creative
 // ============================================================================
 // Назначение:
-//   Добавляет радиальное меню с двумя узлами вокруг кнопки отправки в чате:
+//   Добавляет радиальное меню с тремя узлами вокруг кнопки отправки в чате:
 //   - Вверх-влево («Через время»): отложенная отправка по таймеру или к точному времени.
+//   - Вверх по центру («В чаты»): мультирассылка в выбранные чаты с единым уровнем
+//     размышления, сохранёнными группами получателей и выбором режима доставки.
 //   - Вверх-вправо («При лимитах»): умная отправка с учётом текущей модели чата
 //     и раздельных порогов 5-часового (5h) и недельного (7d) лимитов.
+//   Дополнительно объединяет очередь Extra Send с нативной очередью Antigravity (WHEN_IDLE),
+//   сохраняя строгий порядок сообщений между ними.
 // Входы / выходы:
 //   Получает SDK-контекст `ctx` от ядра Antigravity Creative, читает состояние
 //   Antigravity (DOM, Redux, TanStack Router, Connect RPC), хранит очередь
@@ -21,6 +25,16 @@
 
 const HOME_CHAT_ID = '__home__';
 const LOCAL_STORAGE_QUEUE_KEY = 'ag-cr-extra-send-queue-v1';
+const LOCAL_STORAGE_GROUPS_KEY = 'ag-cr-extra-send-groups-v1';
+const LOCAL_STORAGE_BROADCAST_PREFS_KEY = 'ag-cr-extra-send-broadcast-prefs-v1';
+
+// Константы нативной очереди Antigravity (exa.cortex_pb.MessageDeliveryStrategy)
+const NATIVE_DELIVERY_NEXT_INVOCATION = 1;
+const NATIVE_DELIVERY_WHEN_IDLE = 2;
+const NATIVE_QUEUE_SETTLE_COOLDOWN_MS = 1500;
+const BROADCAST_RPC_STAGGER_MS = 75;
+const MAX_BROADCAST_GROUPS = 24;
+const MAX_BROADCAST_GROUP_NAME_LENGTH = 36;
 
 // Таймауты и интервалы фонового планировщика и хранилища
 const STORAGE_PERSIST_DEBOUNCE_MS = 180;
@@ -127,14 +141,16 @@ const MAX_QUEUE_INLINE_THUMBNAILS = 4;
 const MAX_QUEUE_ATTACHMENT_CHIPS = 6;
 const COMPOSER_RESTORE_SETTLE_MS = 70;
 
-// Регулярные выражения для распознавания баннера исчерпания квоты
-const QUOTA_BANNER_TEXT_RE = /baseline\s+model\s+quota|quota\s+reached|quota\s+will\s+refresh|enable\s+ai\s+credit\s+overages|лимит.*(?:исчерпан|достигнут)/i;
-const REFRESH_BUTTON_LABEL_RE = /^(?:refresh|обновить|retry|повторить)$/i;
+// Регулярные выражения для распознавания баннера исчерпания квоты (EN и живой RU UI Antigravity)
+const QUOTA_BANNER_TEXT_RE =
+  /baseline\s+model\s+quota|quota\s+(?:reached|exhausted|will\s+refresh)|(?:5-?hour|weekly)\s+(?:usage\s+)?limit\s+reached|enable\s+ai\s+credit\s+overages|квот[аыу]\s+(?:для\s+(?:этой\s+)?модели|вашего\s+тарифа)[\s\S]{0,120}(?:исчерпан|обновит)|достиг(?:нут|ли)\s+(?:5-?часов\p{L}*|еженедельн\p{L}*|недельн\p{L}*)\s+лимит|лимит[\s\S]{0,80}(?:исчерпан|достигнут|обновит)|дополнительн\p{L}*\s+ии-?бонус|ресурсы\s+исчерпан/iu;
+const REFRESH_BUTTON_LABEL_RE = /^(?:refresh|retry|reload|обновить|повторить|повторить\s+попытку)$/iu;
 const CHAT_ROUTE_PATH_RE = /\/c\/([0-9a-f-]{8,})/i;
 const STRICT_CHAT_PATH_RE = /^\/c\/[0-9a-f-]{8,}/i;
 
 // Векторные иконки интерфейса мода
 const ICON_CLOCK = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="7.2"/><path d="M10 6v4.1l2.7 1.7"/></svg>';
+const ICON_BROADCAST = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M16.5 4.2L8.8 11.9"/><path d="M16.5 4.2l-4.5 12.2-2.6-5.2-5.2-2.6 12.3-4.4z"/><path d="M4.2 14.8a2.2 2.2 0 0 1 2.2-2.2"/><path d="M2.6 16.4a4.4 4.4 0 0 1 4.4-4.4"/></svg>';
 const ICON_BOLT = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M11.3 2.4L4.7 11.2h4.9l-1 6.4 6.7-8.8h-4.9l.9-6.4z"/></svg>';
 const ICON_BOLT_SOLID = '<svg viewBox="0 0 20 20" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M11.6 1.8a.65.65 0 0 0-1.14-.26L4.1 10.25a.65.65 0 0 0 .52 1.03h4.55l-.95 6.86a.65.65 0 0 0 1.16.48l6.52-8.82a.65.65 0 0 0-.52-1.03h-4.58l.8-6.97z"/></svg>';
 const ICON_CLOSE = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>';
@@ -151,6 +167,13 @@ const ICON_FILE = '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" s
 const ICON_COMMENT = '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3.2h10a1.2 1.2 0 0 1 1.2 1.2v6.2a1.2 1.2 0 0 1-1.2 1.2H6.4L3.2 14v-2.2H3a1.2 1.2 0 0 1-1.2-1.2V4.4A1.2 1.2 0 0 1 3 3.2z"/></svg>';
 const ICON_CONTEXT = '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.4 4.4L2.2 8l3.2 3.6M10.6 4.4L13.8 8l-3.2 3.6"/></svg>';
 const ICON_MENTION = '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.5"/><path d="M10.5 8v1.1a1.7 1.7 0 0 0 3.3 0V8a5.8 5.8 0 1 0-2.1 4.5"/></svg>';
+const ICON_SEARCH = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.6"/><path d="M10.6 10.6L13.8 13.8"/></svg>';
+const ICON_CHECK = '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 8.4l3.1 3.1 6.5-6.8"/></svg>';
+const ICON_FOLDER = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4.2a1.4 1.4 0 0 1 1.4-1.4h3l1.3 1.5h4.9A1.4 1.4 0 0 1 14 5.7v6.1a1.4 1.4 0 0 1-1.4 1.4H3.4A1.4 1.4 0 0 1 2 11.8V4.2z"/></svg>';
+const ICON_PIN = '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.8 2.4l3.8 3.8-2.4 2.4-.5 2.5-3.9-3.9 2.5-.5 2.4-2.4z"/><path d="M6.8 9.2L3 13"/></svg>';
+const ICON_ZOOM = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.4"/><path d="M10.4 10.4L13.6 13.6M7 5.2v3.6M5.2 7h3.6"/></svg>';
+const ICON_LEFT = '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5L5.5 8 10 12.5"/></svg>';
+const ICON_RIGHT = '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5L10.5 8 6 12.5"/></svg>';
 
 // ============================================================================
 // 2. Состояние модуля
@@ -159,6 +182,36 @@ const ICON_MENTION = '<svg viewBox="0 0 16 16" width="11" height="11" fill="none
 const escapeHtml = ctx.dom.escapeHtml;
 let settings = ctx.settings.all();
 let isDisposed = false;
+
+// Активный язык интерфейса Antigravity ('ru' | 'en') из официального SDK ядра ctx.i18n.
+function readActiveLocale() {
+  const rawLocale = ctx.i18n?.getLocale?.() || ctx.state?.getLocale?.() || 'ru';
+  return rawLocale === 'en' ? 'en' : 'ru';
+}
+
+let activeLocale = readActiveLocale();
+
+// Возвращает локализованную строку на активном языке Antigravity через ctx.i18n.t.
+function tr(ruText, enText, params) {
+  if (typeof ctx.i18n?.t === 'function') {
+    return params ? ctx.i18n.t({ ru: ruText, en: enText }, params) : ctx.i18n.t(ruText, enText);
+  }
+  let template = activeLocale === 'en' ? enText : ruText;
+  if (params && typeof params === 'object') {
+    for (const [paramKey, paramValue] of Object.entries(params)) {
+      template = template.replace(new RegExp(`\\{${paramKey}\\}`, 'g'), String(paramValue ?? ''));
+    }
+  }
+  return template;
+}
+
+// Форматирует короткую метку окна квоты ('5ч'/'7д' для RU, '5h'/'7d' для EN).
+function formatWindowTag(windowKind, locale = activeLocale) {
+  if (windowKind === 'weekly') {
+    return locale === 'en' ? '7d' : '7д';
+  }
+  return locale === 'en' ? '5h' : '5ч';
+}
 
 // Состояние очереди сообщений и доставки
 let queueItems = [];
@@ -184,11 +237,52 @@ let quietStyleHandle = null;
 let lastRpcQuotaSnapshot = null;
 let lastModelRefreshAt = 0;
 
-// Кэш внутренних React-контекстов Antigravity (TanStack Router, RPC, модели)
+// Кэш внутренних React-контекстов Antigravity (Router, RPC, модели, траектории, настройки очереди)
 let cachedRouter = null;
 let cachedRpcClient = null;
 let cachedModelContext = null;
+let cachedTrajectoriesContext = null;
+let cachedPrefStore = null;
+let cachedInputComponentConfig = null;
 let lastFiberScanAt = 0;
+const lastNativeQueueNonEmptyAt = {};
+
+// Сохранённые группы получателей и состояние модального окна мультирассылки
+let broadcastGroups = [];
+let lastBroadcastPrefs = { chatIds: [], modelFamily: 'keep', plannerFamily: '', effort: 'keep', deliveryMode: 'now' };
+let broadcastModalElement = null;
+let isBroadcastModalOpen = false;
+let broadcastDraftText = '';
+let wasBroadcastDraftFromComposer = false;
+let broadcastCapturedSnapshot = null;
+let broadcastLiveMedia = [];
+let broadcastReviewComments = null;
+let broadcastAttachedContext = null;
+let broadcastLexicalStateJson = null;
+let broadcastOriginalText = '';
+let broadcastSelectedIds = new Set();
+let broadcastExpandedProjects = new Set();
+let broadcastSearchQuery = '';
+let broadcastModelFamily = 'keep';
+let broadcastPlannerFamily = '';
+let broadcastEffort = 'keep';
+let broadcastOpenDropdown = '';
+let broadcastDeliveryMode = 'now';
+let broadcastTimerTab = 'relative';
+let broadcastRelativeHours = 0;
+let broadcastRelativeMinutes = Math.max(1, Number(settings.defaultDelayMinutes) || DEFAULT_DELAY_MINUTES);
+let broadcastRelativeSeconds = 0;
+let broadcastClockValue = '';
+let broadcastClearComposer = true;
+let isCreatingBroadcastGroup = false;
+let broadcastNewGroupName = '';
+let isBroadcastSending = false;
+
+// Состояние просмотрщика изображений (Lightbox) для превью вложений
+let lightboxElement = null;
+let lightboxImages = [];
+let lightboxIndex = 0;
+const lightboxObjectUrls = [];
 
 // Фоновый Web Worker heartbeat и подписка на Redux-обновления квоты
 let backgroundWorker = null;
@@ -268,13 +362,30 @@ function createExtraSendCore() {
 
   const RADIAL_ANCHOR_RADIUS_PX = 17;
   const RADIAL_NODE_RADIUS_PX = 23;
-  const RADIAL_DEFAULT_OFFSET_X_PX = 68;
-  const RADIAL_DEFAULT_OFFSET_Y_PX = 66;
-  const RADIAL_EDGE_MARGIN_PX = 72;
-  const RADIAL_MAX_EDGE_SHIFT_PX = 48;
-  const RADIAL_HIT_RADIUS_PX = 46;
+  const RADIAL_SIDE_OFFSET_X_PX = 84;
+  const RADIAL_SIDE_OFFSET_Y_PX = 52;
+  const RADIAL_CENTER_OFFSET_Y_PX = 90;
+  const RADIAL_EDGE_MARGIN_PX = 64;
+  const RADIAL_MAX_EDGE_SHIFT_PX = 54;
+  const RADIAL_HIT_RADIUS_PX = 38;
   const RADIAL_DRAG_MIN_DISTANCE_PX = 30;
   const RADIAL_DRAG_UPWARD_THRESHOLD_PX = 16;
+
+  const EFFORT_RANK_MAP = { low: 1, medium: 2, high: 3, xhigh: 4 };
+  const EFFORT_LABELS_RU = {
+    keep: 'Как в чате',
+    low: 'Низкий',
+    medium: 'Средний',
+    high: 'Высокий',
+    xhigh: 'Сверхвысокий',
+  };
+  const EFFORT_LABELS_EN = {
+    keep: 'Keep',
+    low: 'Low',
+    medium: 'Medium',
+    high: 'High',
+    xhigh: 'Extra High',
+  };
 
   const DEFAULT_POLL_NORMAL_SEC = 60;
   const DEFAULT_POLL_NEAR_SEC = 15;
@@ -289,13 +400,28 @@ function createExtraSendCore() {
   const DEFAULT_QUEUE_GAP_SEC = 3;
   const RETRY_BACKOFF_SCHEDULE_MS = [4000, 8000, 15000, 30000, 60000];
 
-  const DEFAULT_PRESETS = [
+  const DEFAULT_PRESETS_RU = [
     { label: '5м', ms: 5 * MS_PER_MINUTE },
     { label: '15м', ms: 15 * MS_PER_MINUTE },
     { label: '30м', ms: 30 * MS_PER_MINUTE },
     { label: '1ч', ms: MS_PER_HOUR },
     { label: '2ч', ms: 2 * MS_PER_HOUR },
   ];
+  const DEFAULT_PRESETS_EN = [
+    { label: '5m', ms: 5 * MS_PER_MINUTE },
+    { label: '15m', ms: 15 * MS_PER_MINUTE },
+    { label: '30m', ms: 30 * MS_PER_MINUTE },
+    { label: '1h', ms: MS_PER_HOUR },
+    { label: '2h', ms: 2 * MS_PER_HOUR },
+  ];
+
+  // Возвращает локализованную метку окна квоты ('5ч'/'7д' для RU и '5h'/'7d' для EN).
+  function formatCoreWindowTag(windowKind, locale = 'ru') {
+    if (windowKind === 'weekly') {
+      return locale === 'en' ? '7d' : '7д';
+    }
+    return locale === 'en' ? '5h' : '5ч';
+  }
 
   // Преобразует время сброса из protobuf (BigInt, { seconds }, ISO-строка, мс) в секунды Unix.
   function parseTimestampSec(rawValue) {
@@ -383,15 +509,15 @@ function createExtraSendCore() {
     return null;
   }
 
-  // Определяет окно бакета ('5h' или 'weekly') по имени или по расстоянию до resetTime.
+  // Определяет окно бакета ('5h' или 'weekly') по имени (EN/RU) или по расстоянию до resetTime.
   function classifyBucketWindow(bucket, resetSeconds, nowSeconds) {
     const rawDescriptor = String(
       bucket?.window || bucket?.bucketId || bucket?.id || bucket?.displayName || bucket?.name || ''
     ).toLowerCase();
-    if (/5h|5\s*hour|five|short|session/i.test(rawDescriptor)) {
+    if (/5[\s-]*h|5[\s-]*hour|five|short|session|5[\s-]*ч|5[\s-]*часов|сесси/iu.test(rawDescriptor)) {
       return '5h';
     }
-    if (/week|7d|7\s*day|monthly/i.test(rawDescriptor)) {
+    if (/week|7[\s-]*d|7[\s-]*day|monthly|7[\s-]*д|7[\s-]*дн|недел|еженед|месяц/iu.test(rawDescriptor)) {
       return 'weekly';
     }
     if (resetSeconds > nowSeconds) {
@@ -438,18 +564,23 @@ function createExtraSendCore() {
     return { t5h: fiveHourThreshold, t7d: weeklyThreshold };
   }
 
-  // Разбирает строку быстрых пресетов из настроек (например '5m, 15m, 1h') в массив кнопок.
-  function parsePresetString(rawPresets) {
+  // Разбирает строку быстрых пресетов из настроек (EN/RU, с поддержкой запятой) в массив кнопок.
+  function parsePresetString(rawPresets, locale = 'ru') {
+    const isEnglish = locale === 'en';
+    const defaultList = isEnglish ? DEFAULT_PRESETS_EN : DEFAULT_PRESETS_RU;
     const trimmed = String(rawPresets || '').trim();
     if (!trimmed) {
-      return DEFAULT_PRESETS.slice();
+      return defaultList.slice();
     }
-    const tokens = trimmed.split(/[,;]+/).map((token) => token.trim()).filter(Boolean);
+    // Не разрываем десятичную запятую внутри числа (например «1,5 мин»), но делим списки вида «5m,15m» и «5m, 15m».
+    const tokens = trimmed.split(/;+|(?<!\d),|,(?!\d)/).map((token) => token.trim()).filter(Boolean);
     const parsedPresets = [];
     const seenDurations = new Set();
 
     for (let tokenIndex = 0; tokenIndex < tokens.length && parsedPresets.length < MAX_QUICK_PRESETS; tokenIndex += 1) {
-      const match = tokens[tokenIndex].match(/^(\d+(?:[.,]\d+)?)\s*(s|sec|с|сек|m|min|м|мин|h|hr|ч|час|d|д)?$/i);
+      const match = tokens[tokenIndex].match(
+        /^(\d+(?:[.,]\d+)?)\s*(s|sec|secs|second|seconds|с|сек|секунд\p{L}*|m|min|mins|minute|minutes|м|мин|минут\p{L}*|h|hr|hrs|hour|hours|ч|час\p{L}*|d|day|days|д|дн\p{L}*)?\.?$/iu
+      );
       if (!match) {
         continue;
       }
@@ -459,16 +590,16 @@ function createExtraSendCore() {
       }
       const unitToken = (match[2] || 'm').toLowerCase();
       let multiplierMs = MS_PER_MINUTE;
-      let suffix = 'м';
-      if (unitToken === 's' || unitToken === 'sec' || unitToken === 'с' || unitToken === 'сек') {
+      let suffix = isEnglish ? 'm' : 'м';
+      if (/^(?:s|sec|secs|second|seconds|с|сек|секунд\p{L}*)$/iu.test(unitToken)) {
         multiplierMs = MS_PER_SECOND;
-        suffix = 'с';
-      } else if (unitToken === 'h' || unitToken === 'hr' || unitToken === 'ч' || unitToken === 'час') {
+        suffix = isEnglish ? 's' : 'с';
+      } else if (/^(?:h|hr|hrs|hour|hours|ч|час\p{L}*)$/iu.test(unitToken)) {
         multiplierMs = MS_PER_HOUR;
-        suffix = 'ч';
-      } else if (unitToken === 'd' || unitToken === 'д') {
+        suffix = isEnglish ? 'h' : 'ч';
+      } else if (/^(?:d|day|days|д|дн\p{L}*)$/iu.test(unitToken)) {
         multiplierMs = MS_PER_DAY;
-        suffix = 'д';
+        suffix = isEnglish ? 'd' : 'д';
       }
 
       const durationMs = Math.round(amount * multiplierMs);
@@ -483,7 +614,7 @@ function createExtraSendCore() {
       parsedPresets.push({ label: `${formattedAmount}${suffix}`, ms: durationMs });
     }
 
-    return parsedPresets.length > 0 ? parsedPresets : DEFAULT_PRESETS.slice();
+    return parsedPresets.length > 0 ? parsedPresets : defaultList.slice();
   }
 
   // Переводит строку 'ЧЧ:ММ' в ближайший будущий timestamp (сегодня или завтра).
@@ -513,33 +644,40 @@ function createExtraSendCore() {
     return targetDate.getTime();
   }
 
-  // Форматирует оставшееся время в компактную русскую строку ('15м', '1ч 20м', '2д 3ч').
-  function formatCountdown(durationMs) {
+  // Форматирует оставшееся время в компактную строку ('15м'/'1ч 20м' для RU или '15m'/'1h 20m' для EN).
+  function formatCountdown(durationMs, locale = 'ru') {
+    const isEnglish = locale === 'en';
     const remainingSeconds = Math.max(0, Math.ceil(Number(durationMs || 0) / MS_PER_SECOND));
     if (remainingSeconds <= 0) {
-      return 'сейчас';
+      return isEnglish ? 'now' : 'сейчас';
     }
+    const secUnit = isEnglish ? 's' : 'с';
+    const minUnit = isEnglish ? 'm' : 'м';
+    const hourUnit = isEnglish ? 'h' : 'ч';
+    const dayUnit = isEnglish ? 'd' : 'д';
+
     if (remainingSeconds < 60) {
-      return `${remainingSeconds}с`;
+      return `${remainingSeconds}${secUnit}`;
     }
     const days = Math.floor(remainingSeconds / SECONDS_PER_DAY);
     const hours = Math.floor((remainingSeconds % SECONDS_PER_DAY) / SECONDS_PER_HOUR);
     const minutes = Math.floor((remainingSeconds % SECONDS_PER_HOUR) / 60);
     const seconds = remainingSeconds % 60;
     if (days > 0) {
-      return hours > 0 ? `${days}д ${hours}ч` : `${days}д`;
+      return hours > 0 ? `${days}${dayUnit} ${hours}${hourUnit}` : `${days}${dayUnit}`;
     }
     if (hours > 0) {
-      return minutes > 0 ? `${hours}ч ${minutes}м` : `${hours}ч`;
+      return minutes > 0 ? `${hours}${hourUnit} ${minutes}${minUnit}` : `${hours}${hourUnit}`;
     }
     if (seconds > 0 && minutes < 10) {
-      return `${minutes}м ${seconds}с`;
+      return `${minutes}${minUnit} ${seconds}${secUnit}`;
     }
-    return `${minutes}м`;
+    return `${minutes}${minUnit}`;
   }
 
-  // Форматирует целевой timestamp для пользователя ('14:30', 'завтра 08:15' или '26.12 10:00').
-  function formatClockLabel(timestampMs, nowMs = Date.now()) {
+  // Форматирует целевой timestamp для пользователя ('14:30', 'завтра 08:15' / 'tomorrow 08:15' или дата).
+  function formatClockLabel(timestampMs, nowMs = Date.now(), locale = 'ru') {
+    const isEnglish = locale === 'en';
     const targetMs = Number(timestampMs || 0);
     if (!Number.isFinite(targetMs) || targetMs <= 0) {
       return '';
@@ -563,12 +701,16 @@ function createExtraSendCore() {
       targetDate.getMonth() === tomorrowDate.getMonth() &&
       targetDate.getDate() === tomorrowDate.getDate();
     if (isTomorrow) {
-      return `завтра ${hoursText}:${minutesText}`;
+      return isEnglish
+        ? `tomorrow ${hoursText}:${minutesText}`
+        : `завтра ${hoursText}:${minutesText}`;
     }
 
     const dayText = String(targetDate.getDate()).padStart(2, '0');
     const monthText = String(targetDate.getMonth() + 1).padStart(2, '0');
-    return `${dayText}.${monthText} ${hoursText}:${minutesText}`;
+    return isEnglish
+      ? `${monthText}/${dayText} ${hoursText}:${minutesText}`
+      : `${dayText}.${monthText} ${hoursText}:${minutesText}`;
   }
 
   // Строит геометрию узла-спутника и укороченной SVG-линии от якорного кольца до круга.
@@ -597,12 +739,14 @@ function createExtraSendCore() {
     };
   }
 
-  // Рассчитывает координаты двух спутников (вверх-влево и вверх-вправо) и соединительных линий SVG.
+  // Рассчитывает координаты трёх спутников веера (вверх-влево, строго вверх, вверх-вправо) и линий SVG.
   function computeRadialLayout(centerX, centerY, viewportWidth = 1920, viewportHeight = 1080) {
-    let leftOffsetX = -RADIAL_DEFAULT_OFFSET_X_PX;
-    const leftOffsetY = -RADIAL_DEFAULT_OFFSET_Y_PX;
-    let rightOffsetX = RADIAL_DEFAULT_OFFSET_X_PX;
-    let rightOffsetY = -RADIAL_DEFAULT_OFFSET_Y_PX;
+    let leftOffsetX = -RADIAL_SIDE_OFFSET_X_PX;
+    let leftOffsetY = -RADIAL_SIDE_OFFSET_Y_PX;
+    let centerOffsetX = 0;
+    const centerOffsetY = -RADIAL_CENTER_OFFSET_Y_PX;
+    let rightOffsetX = RADIAL_SIDE_OFFSET_X_PX;
+    let rightOffsetY = -RADIAL_SIDE_OFFSET_Y_PX;
 
     // Сдвигаем веер внутрь окна, если кнопка отправки находится близко к правому или левому краю.
     if (centerX + rightOffsetX + RADIAL_EDGE_MARGIN_PX > viewportWidth) {
@@ -611,8 +755,9 @@ function createExtraSendCore() {
         (centerX + rightOffsetX + RADIAL_EDGE_MARGIN_PX) - viewportWidth
       );
       rightOffsetX -= shiftPx;
+      centerOffsetX -= Math.round(shiftPx * 0.45);
       leftOffsetX -= Math.round(shiftPx * 0.45);
-      rightOffsetY -= Math.round(shiftPx * 0.25);
+      rightOffsetY -= Math.round(shiftPx * 0.2);
     }
     if (centerX + leftOffsetX - RADIAL_EDGE_MARGIN_PX < 0) {
       const shiftPx = Math.min(
@@ -620,10 +765,12 @@ function createExtraSendCore() {
         RADIAL_EDGE_MARGIN_PX - (centerX + leftOffsetX)
       );
       leftOffsetX += shiftPx;
+      centerOffsetX += Math.round(shiftPx * 0.45);
       rightOffsetX += Math.round(shiftPx * 0.45);
+      leftOffsetY -= Math.round(shiftPx * 0.2);
     }
 
-    const clampCoordinateY = (coordY) => Math.max(58, Math.min(viewportHeight - 30, coordY));
+    const clampCoordinateY = (coordY) => Math.max(66, Math.min(viewportHeight - 30, coordY));
     const clampCoordinateX = (coordX) => Math.max(36, Math.min(viewportWidth - 36, coordX));
 
     const timerNode = buildRadialNodeGeometry(
@@ -631,6 +778,12 @@ function createExtraSendCore() {
       centerY,
       clampCoordinateX(centerX + leftOffsetX),
       clampCoordinateY(centerY + leftOffsetY)
+    );
+    const broadcastNode = buildRadialNodeGeometry(
+      centerX,
+      centerY,
+      clampCoordinateX(centerX + centerOffsetX),
+      clampCoordinateY(centerY + centerOffsetY)
     );
     const quotaNode = buildRadialNodeGeometry(
       centerX,
@@ -645,24 +798,35 @@ function createExtraSendCore() {
       anchorR: RADIAL_ANCHOR_RADIUS_PX,
       nodeR: RADIAL_NODE_RADIUS_PX,
       timer: timerNode,
+      broadcast: broadcastNode,
       quota: quotaNode,
     };
   }
 
-  // Определяет, на какой узел радиального меню ('timer' | 'quota' | '') указывает курсор при перетаскивании.
+  // Определяет, на какой узел радиального меню ('timer' | 'broadcast' | 'quota' | '') указывает курсор.
   function hitTestRadialPointer(pointerX, pointerY, layout) {
     if (!layout) {
       return '';
     }
-    const distanceToTimer = Math.hypot(pointerX - layout.timer.x, pointerY - layout.timer.y);
-    const distanceToQuota = Math.hypot(pointerX - layout.quota.x, pointerY - layout.quota.y);
-    if (distanceToTimer <= RADIAL_HIT_RADIUS_PX || distanceToQuota <= RADIAL_HIT_RADIUS_PX) {
-      return distanceToTimer <= distanceToQuota ? 'timer' : 'quota';
+    const candidates = [
+      { key: 'timer', dist: Math.hypot(pointerX - layout.timer.x, pointerY - layout.timer.y) },
+      { key: 'quota', dist: Math.hypot(pointerX - layout.quota.x, pointerY - layout.quota.y) },
+    ];
+    if (layout.broadcast) {
+      candidates.push({
+        key: 'broadcast',
+        dist: Math.hypot(pointerX - layout.broadcast.x, pointerY - layout.broadcast.y),
+      });
     }
-    // Дополнительно поддерживаем жест «удержал и потянул вверх-влево / вверх-вправо».
+    candidates.sort((first, second) => first.dist - second.dist);
+    if (candidates[0].dist <= RADIAL_HIT_RADIUS_PX) {
+      return candidates[0].key;
+    }
+
+    // Дополнительно поддерживаем жест «удержал и потянул вверх-влево / вверх / вверх-вправо».
     const distanceFromAnchor = Math.hypot(pointerX - layout.cx, pointerY - layout.cy);
     if (distanceFromAnchor >= RADIAL_DRAG_MIN_DISTANCE_PX && pointerY < layout.cy - RADIAL_DRAG_UPWARD_THRESHOLD_PX) {
-      return distanceToTimer <= distanceToQuota ? 'timer' : 'quota';
+      return candidates[0].key;
     }
     return '';
   }
@@ -1254,10 +1418,11 @@ function createExtraSendCore() {
   }
 
   // Рекурсивно собирает пользовательские упоминания (@файл, @[Quote]) из JSON-дерева Lexical.
-  function extractLexicalMentionsFromNode(node, collected) {
+  function extractLexicalMentionsFromNode(node, collected, locale = 'ru') {
     if (!node || typeof node !== 'object') {
       return;
     }
+    const isEnglish = locale === 'en';
     const isMentionNode = node.type === 'contextScopeItemMention' || node.type === 'beautifulMention';
     if (isMentionNode) {
       const isAutoContext = String(node.data?.autoContext ?? '') === 'true';
@@ -1272,16 +1437,18 @@ function createExtraSendCore() {
           node.data?.fileName ||
           extractFileBaseName(node.data?.uri || node.data?.absoluteUri || node.data?.path) ||
           (rawValue && rawValue !== 'contextScopeItemMention' ? rawValue : '');
+        const quoteFallback = isEnglish ? 'Quote' : 'Цитата';
+        const contextFallback = isEnglish ? 'Context' : 'Контекст';
         const cleanLabel = isQuote
-          ? 'Цитата'
-          : String(candidateLabel || 'Контекст').trim();
+          ? quoteFallback
+          : String(candidateLabel || contextFallback).trim();
         collected.push({ label: cleanLabel, isQuote });
       }
       return;
     }
     if (Array.isArray(node.children)) {
       for (let i = 0; i < node.children.length; i += 1) {
-        extractLexicalMentionsFromNode(node.children[i], collected);
+        extractLexicalMentionsFromNode(node.children[i], collected, locale);
       }
     }
   }
@@ -1344,13 +1511,14 @@ function createExtraSendCore() {
   }
 
   // Подсчитывает прикреплённые блоки контекста (attachedContext) и собирает их подписи.
-  function countAttachedContextEntries(attachedContext) {
+  function countAttachedContextEntries(attachedContext, locale = 'ru') {
     const contexts = [];
     let count = 0;
     const entriesMap = attachedContext?.entries;
     if (!entriesMap || typeof entriesMap !== 'object') {
       return { count: 0, contexts };
     }
+    const fallbackLabel = locale === 'en' ? 'Context' : 'Контекст';
     const entries = Object.entries(entriesMap);
     for (let i = 0; i < entries.length; i += 1) {
       const [sourceKey, entryValue] = entries[i];
@@ -1360,7 +1528,7 @@ function createExtraSendCore() {
       }
       count += blocks.length;
       contexts.push({
-        label: String(entryValue.label || sourceKey || 'Контекст').trim(),
+        label: String(entryValue.label || sourceKey || fallbackLabel).trim(),
         count: blocks.length,
       });
     }
@@ -1368,7 +1536,7 @@ function createExtraSendCore() {
   }
 
   // Группирует список медиа-вложений на изображения и прочие файлы с подсчётом видео/аудио.
-  function collectMediaAttachmentGroups(mediaList) {
+  function collectMediaAttachmentGroups(mediaList, locale = 'ru') {
     const images = [];
     const files = [];
     let videoCount = 0;
@@ -1376,6 +1544,7 @@ function createExtraSendCore() {
     if (!Array.isArray(mediaList)) {
       return { images, files, videoCount, audioCount };
     }
+    const fallbackName = locale === 'en' ? 'Attachment' : 'Вложение';
     for (let i = 0; i < mediaList.length; i += 1) {
       const mediaItem = mediaList[i];
       if (!mediaItem || typeof mediaItem !== 'object') {
@@ -1385,7 +1554,7 @@ function createExtraSendCore() {
         mediaItem.displayName ||
         mediaItem.description ||
         extractFileBaseName(mediaItem.uri || mediaItem.sourceUri) ||
-        'Вложение'
+        fallbackName
       ).trim();
       const kind = classifyMediaAttachmentKind(mediaItem.mimeType, name);
       if (kind === 'image') {
@@ -1410,23 +1579,40 @@ function createExtraSendCore() {
     return { images, files, videoCount, audioCount };
   }
 
-  // Формирует краткую человекочитаемую подпись вложений (например «2 фото · 1 файл · 3 комм.»).
-  function buildAttachmentsShortLabel(counts) {
+  // Формирует краткую человекочитаемую подпись вложений на активном языке.
+  function buildAttachmentsShortLabel(counts, locale = 'ru') {
+    const isEnglish = locale === 'en';
     const shortParts = [];
     if (counts.imageCount > 0) {
-      shortParts.push(`${counts.imageCount} фото`);
+      if (isEnglish) {
+        shortParts.push(counts.imageCount === 1 ? '1 photo' : `${counts.imageCount} photos`);
+      } else {
+        shortParts.push(`${counts.imageCount} фото`);
+      }
     }
     if (counts.fileCount > 0) {
-      shortParts.push(counts.fileCount === 1 ? '1 файл' : `${counts.fileCount} файла`);
+      if (isEnglish) {
+        shortParts.push(counts.fileCount === 1 ? '1 file' : `${counts.fileCount} files`);
+      } else {
+        shortParts.push(counts.fileCount === 1 ? '1 файл' : `${counts.fileCount} файла`);
+      }
     }
     if (counts.commentCount > 0) {
-      shortParts.push(`${counts.commentCount} комм.`);
+      if (isEnglish) {
+        shortParts.push(counts.commentCount === 1 ? '1 comment' : `${counts.commentCount} comments`);
+      } else {
+        shortParts.push(`${counts.commentCount} комм.`);
+      }
     }
     if (counts.contextCount > 0) {
-      shortParts.push(`${counts.contextCount} конт.`);
+      shortParts.push(isEnglish ? `${counts.contextCount} ctx` : `${counts.contextCount} конт.`);
     }
     if (counts.quoteCount > 0) {
-      shortParts.push(counts.quoteCount === 1 ? 'цитата' : `${counts.quoteCount} цит.`);
+      if (isEnglish) {
+        shortParts.push(counts.quoteCount === 1 ? 'quote' : `${counts.quoteCount} quotes`);
+      } else {
+        shortParts.push(counts.quoteCount === 1 ? 'цитата' : `${counts.quoteCount} цит.`);
+      }
     }
     if (counts.mentionCount > 0) {
       shortParts.push(`@${counts.mentionCount}`);
@@ -1435,11 +1621,11 @@ function createExtraSendCore() {
   }
 
   // Формирует единую сводку всех вложений сообщения для UI очереди, поповера и валидации.
-  function summarizeComposerAttachments(attachments) {
-    const mediaGroups = collectMediaAttachmentGroups(attachments?.media);
+  function summarizeComposerAttachments(attachments, locale = 'ru') {
+    const mediaGroups = collectMediaAttachmentGroups(attachments?.media, locale);
     const mentions = [];
     if (attachments?.lexicalStateJson?.root) {
-      extractLexicalMentionsFromNode(attachments.lexicalStateJson.root, mentions);
+      extractLexicalMentionsFromNode(attachments.lexicalStateJson.root, mentions, locale);
     }
 
     let quoteCount = 0;
@@ -1452,7 +1638,7 @@ function createExtraSendCore() {
       }
     }
 
-    const contextInfo = countAttachedContextEntries(attachments?.attachedContext);
+    const contextInfo = countAttachedContextEntries(attachments?.attachedContext, locale);
     const commentInfo = countReviewCommentsInBundle(attachments?.reviewComments);
     const imageCount = mediaGroups.images.length;
     const fileCount = mediaGroups.files.length;
@@ -1482,7 +1668,7 @@ function createExtraSendCore() {
         contextCount: contextInfo.count,
         quoteCount,
         mentionCount,
-      }),
+      }, locale),
     };
   }
 
@@ -1513,13 +1699,13 @@ function createExtraSendCore() {
     return hasQueueablePayload(item.text, attachments);
   }
 
-  // Определяет, вызвана ли ошибка прямого RPC нехваткой квоты или лимитами модели на сервере.
+  // Определяет, вызвана ли ошибка прямого RPC нехваткой квоты или лимитами модели на сервере (EN/RU).
   function isQuotaRpcErrorMessage(rawError) {
     const message = String(rawError?.message || rawError || '').toLowerCase();
     if (!message) {
       return false;
     }
-    return /resource_exhausted|quota|rate.?limit|too many requests|\b429\b|limit reached|overage|credit/.test(message);
+    return /resource_exhausted|quota|rate.?limit|too many requests|(?:^|[^\p{L}\p{N}])429(?=$|[^\p{L}\p{N}])|limit reached|overage|credit|квот|лимит|исчерпан|ии-?бонус|превышен/iu.test(message);
   }
 
   // Возвращает числовой ID выбранной модели для конкретного чата из Redux modelSelection.
@@ -1561,21 +1747,46 @@ function createExtraSendCore() {
     });
   }
 
-  // Формирует понятный статус ожидания сверки квоты с сервером.
-  function buildStaleQuotaStatusText(windowTag, currentPercent, currentThreshold, resetSeconds, timeToResetMs, isTimerElapsed) {
+  // Формирует понятный статус ожидания сверки квоты с сервером на активном языке.
+  function buildStaleQuotaStatusText(
+    windowTag,
+    currentPercent,
+    currentThreshold,
+    resetSeconds,
+    timeToResetMs,
+    isTimerElapsed,
+    locale = 'ru'
+  ) {
+    const isEnglish = locale === 'en';
     if (isTimerElapsed) {
-      return `${windowTag}: ${currentPercent}% (< ${currentThreshold}%) · сверяем сброс с сервером…`;
+      return isEnglish
+        ? `${windowTag}: ${currentPercent}% (< ${currentThreshold}%) · checking reset on server…`
+        : `${windowTag}: ${currentPercent}% (< ${currentThreshold}%) · сверяем сброс с сервером…`;
     }
     if (resetSeconds > 0) {
-      return `${windowTag}: ${currentPercent}% (< ${currentThreshold}%) · сброс ~${formatCountdown(timeToResetMs)}`;
+      const countdown = formatCountdown(timeToResetMs, locale);
+      return isEnglish
+        ? `${windowTag}: ${currentPercent}% (< ${currentThreshold}%) · resets ~${countdown}`
+        : `${windowTag}: ${currentPercent}% (< ${currentThreshold}%) · сброс ~${countdown}`;
     }
-    return `${windowTag}: ${currentPercent}% (< ${currentThreshold}%) · проверка сервера…`;
+    return isEnglish
+      ? `${windowTag}: ${currentPercent}% (< ${currentThreshold}%) · checking server…`
+      : `${windowTag}: ${currentPercent}% (< ${currentThreshold}%) · проверка сервера…`;
   }
 
   // Вычисляет активное окно сброса, остаток времени до resetTime и интервал следующего опроса.
-  function resolveQuotaWindowTiming(thresholdCheck, baseline, fetchedAt, minVerifyTimestamp, pollNormalMs, pollNearMs, nowMs) {
+  function resolveQuotaWindowTiming(
+    thresholdCheck,
+    baseline,
+    fetchedAt,
+    minVerifyTimestamp,
+    pollNormalMs,
+    pollNearMs,
+    nowMs,
+    locale = 'ru'
+  ) {
     const activeWindow = thresholdCheck.blockedWindow || baseline.blockedWindow || '5h';
-    const windowTag = activeWindow === 'weekly' ? '7d' : '5h';
+    const windowTag = formatCoreWindowTag(activeWindow, locale);
     const baselineBucket = activeWindow === 'weekly' ? baseline.b7d : baseline.b5h;
     const currentBucket = activeWindow === 'weekly' ? thresholdCheck.b7d : thresholdCheck.b5h;
     const currentResetSec = Number(currentBucket?.resetSeconds || 0);
@@ -1597,7 +1808,8 @@ function createExtraSendCore() {
   }
 
   // Формирует ответ оценки, когда свежий ответ сервера всё ещё показывает лимит ниже порога.
-  function buildQuotaStillBlockedResult(item, thresholdCheck, windowTiming) {
+  function buildQuotaStillBlockedResult(item, thresholdCheck, windowTiming, locale = 'ru') {
+    const isEnglish = locale === 'en';
     const { activeWindow, windowTag, resetSeconds, timeToResetMs, isTimerElapsed, nextPollMs } = windowTiming;
     const currentPercent = Math.round(thresholdCheck.blockedPct);
     const currentThreshold = thresholdCheck.blockedThreshold;
@@ -1605,9 +1817,13 @@ function createExtraSendCore() {
 
     let timerSuffix = '';
     if (resetSeconds > 0) {
-      timerSuffix = isTimerElapsed
-        ? ' · таймер вышел, сервер ещё не сбросил'
-        : ` · ~${formatCountdown(timeToResetMs)}`;
+      if (isTimerElapsed) {
+        timerSuffix = isEnglish
+          ? ' · timer elapsed, server has not reset yet'
+          : ' · таймер вышел, сервер ещё не сбросил';
+      } else {
+        timerSuffix = ` · ~${formatCountdown(timeToResetMs, locale)}`;
+      }
     }
     let blockReason = activeWindow === 'weekly' ? 'below-7d-threshold' : 'below-5h-threshold';
     if (isTimerElapsed) {
@@ -1624,7 +1840,8 @@ function createExtraSendCore() {
   }
 
   // Проверяет, подтвердил ли сервер реальный сброс лимитов для отложенного quota-сообщения.
-  function evaluateQuotaReset(item, quotaSnapshot, modSettings = {}, nowMs = Date.now(), minVerifyTimestamp = 0) {
+  function evaluateQuotaReset(item, quotaSnapshot, modSettings = {}, nowMs = Date.now(), minVerifyTimestamp = 0, locale = 'ru') {
+    const isEnglish = locale === 'en';
     const pool = item?.pool === 'claude' ? 'claude' : 'gemini';
     const poolLabel = formatPoolDisplayName(pool);
     const pollNormalMs = Math.max(MIN_POLL_NORMAL_SEC, Number(modSettings.quotaPollNormalSeconds) || DEFAULT_POLL_NORMAL_SEC) * MS_PER_SECOND;
@@ -1638,7 +1855,9 @@ function createExtraSendCore() {
         needsRefresh: true,
         rearm: false,
         reason: 'no-quota-data',
-        statusText: `получение лимитов ${poolLabel}…`,
+        statusText: isEnglish
+          ? `fetching ${poolLabel} limits…`
+          : `получение лимитов ${poolLabel}…`,
         nextPollMs: pollNearMs,
       };
     }
@@ -1653,7 +1872,8 @@ function createExtraSendCore() {
       minVerifyTimestamp,
       pollNormalMs,
       pollNearMs,
-      nowMs
+      nowMs,
+      locale
     );
 
     const requiredTimestamp = Math.max(
@@ -1679,42 +1899,57 @@ function createExtraSendCore() {
           thresholdCheck.blockedThreshold,
           windowTiming.resetSeconds,
           windowTiming.timeToResetMs,
-          windowTiming.isTimerElapsed
+          windowTiming.isTimerElapsed,
+          locale
         ),
         nextPollMs: windowTiming.nextPollMs,
       };
     }
 
     if (!thresholdCheck.ok) {
-      return buildQuotaStillBlockedResult(item, thresholdCheck, windowTiming);
+      return buildQuotaStillBlockedResult(item, thresholdCheck, windowTiming, locale);
     }
 
+    const fiveHourTag = formatCoreWindowTag('5h', locale);
+    const weeklyTag = formatCoreWindowTag('weekly', locale);
     const quotaSummary = thresholdCheck.pct5h !== null
-      ? `5h ${Math.round(thresholdCheck.pct5h)}%`
-      : `7d ${Math.round(thresholdCheck.pct7d ?? 100)}%`;
+      ? `${fiveHourTag} ${Math.round(thresholdCheck.pct5h)}%`
+      : `${weeklyTag} ${Math.round(thresholdCheck.pct7d ?? 100)}%`;
     return {
       ready: true,
       needsRefresh: false,
       rearm: false,
       reason: 'threshold-met',
-      statusText: `лимиты в норме (${quotaSummary}) · готово`,
+      statusText: isEnglish
+        ? `limits OK (${quotaSummary}) · ready`
+        : `лимиты в норме (${quotaSummary}) · готово`,
       nextPollMs: windowTiming.nextPollMs,
     };
   }
 
   // Проверяет, наступило ли время отправки для таймерного сообщения, и применяет политику пропусков.
-  function evaluateScheduledItem(item, modSettings = {}, nowMs = Date.now()) {
+  function evaluateScheduledItem(item, modSettings = {}, nowMs = Date.now(), locale = 'ru') {
+    const isEnglish = locale === 'en';
     const sendAt = Number(item?.sendAt || 0);
     if (!Number.isFinite(sendAt) || sendAt <= 0) {
-      return { ready: false, missed: true, remainingMs: 0, statusText: 'Некорректное время' };
+      return {
+        ready: false,
+        missed: true,
+        remainingMs: 0,
+        statusText: isEnglish ? 'Invalid time' : 'Некорректное время',
+      };
     }
     const remainingMs = sendAt - nowMs;
     if (remainingMs > 0) {
+      const countdown = formatCountdown(remainingMs, locale);
+      const clockText = formatClockLabel(sendAt, nowMs, locale);
       return {
         ready: false,
         missed: false,
         remainingMs,
-        statusText: `Через ${formatCountdown(remainingMs)} · ${formatClockLabel(sendAt, nowMs)}`,
+        statusText: isEnglish
+          ? `In ${countdown} · ${clockText}`
+          : `Через ${countdown} · ${clockText}`,
       };
     }
 
@@ -1725,11 +1960,12 @@ function createExtraSendCore() {
         missedPolicy === 'mark-missed' ||
         (missedPolicy === 'send-recent' && overdueMs > RECENT_MISSED_LIMIT_MS);
       if (shouldMarkMissed) {
+        const clockText = formatClockLabel(sendAt, nowMs, locale);
         return {
           ready: false,
           missed: true,
           remainingMs: 0,
-          statusText: `Пропущено (${formatClockLabel(sendAt, nowMs)})`,
+          statusText: isEnglish ? `Missed (${clockText})` : `Пропущено (${clockText})`,
         };
       }
     }
@@ -1738,8 +1974,628 @@ function createExtraSendCore() {
       ready: true,
       missed: false,
       remainingMs: 0,
-      statusText: 'Отправка…',
+      statusText: isEnglish ? 'Sending…' : 'Отправка…',
     };
+  }
+
+  // Извлекает числовое значение modelValue из конфига clientModelConfigs.
+  function extractModelConfigValue(modelConfig) {
+    if (!modelConfig || typeof modelConfig !== 'object') {
+      return 0;
+    }
+    const rawValue =
+      modelConfig.modelOrAlias?.choice?.value ??
+      modelConfig.modelOrAlias?.value ??
+      modelConfig.value ??
+      modelConfig.model;
+    const numeric = Number(rawValue);
+    return Number.isFinite(numeric) && numeric > 0 ? numeric : 0;
+  }
+
+  // Разбирает название и modelId на семейство модели и ключ уровня размышления ('low' | 'medium' | 'high' | 'xhigh' | '').
+  function parseModelFamilyAndEffort(rawLabel, rawModelId = '') {
+    const label = String(rawLabel || '').trim();
+    const modelId = String(rawModelId || '').trim().toLowerCase();
+
+    const orchestratorMatch = label.match(/^orchestrator(?:\s*\(([^)]+)\))?$/i);
+    if (orchestratorMatch || modelId === 'orchestrator') {
+      return {
+        familyName: 'Orchestrator',
+        familyKey: 'orchestrator',
+        effortKey: '',
+        isOrchestrator: true,
+        plannerHint: String(orchestratorMatch?.[1] || '').trim().toLowerCase(),
+      };
+    }
+
+    let effortKey = '';
+    let familyName = label;
+    const parenMatch = label.match(/^(.*?)\s*\(([^)]+)\)\s*$/);
+    if (parenMatch) {
+      const inner = parenMatch[2].trim().toLowerCase();
+      if (/^(?:xhigh|extra\s*high|max|maximum|сверхвысокий|максимальный)$/iu.test(inner)) {
+        effortKey = 'xhigh';
+        familyName = parenMatch[1].trim();
+      } else if (/^(?:high|высокий)$/iu.test(inner)) {
+        effortKey = 'high';
+        familyName = parenMatch[1].trim();
+      } else if (/^(?:med|medium|средний)$/iu.test(inner)) {
+        effortKey = 'medium';
+        familyName = parenMatch[1].trim();
+      } else if (/^(?:low|min|minimal|низкий|минимальный)$/iu.test(inner)) {
+        effortKey = 'low';
+        familyName = parenMatch[1].trim();
+      }
+    }
+
+    if (!effortKey && modelId) {
+      if (/(?:^|[-_])(?:xhigh|extra[-_]?high)$/.test(modelId)) {
+        effortKey = 'xhigh';
+      } else if (/(?:^|[-_])high$/.test(modelId)) {
+        effortKey = 'high';
+      } else if (/(?:^|[-_])(?:medium|med)$/.test(modelId)) {
+        effortKey = 'medium';
+      } else if (/(?:^|[-_])low$/.test(modelId)) {
+        effortKey = 'low';
+      }
+    }
+
+    const familyKey = familyName.toLowerCase().replace(/\s+/g, ' ').trim();
+    return {
+      familyName: familyName || label,
+      familyKey,
+      effortKey,
+      isOrchestrator: false,
+      plannerHint: '',
+    };
+  }
+
+  // Возвращает локализованное название уровня размышления для бейджей и кнопок.
+  function formatEffortDisplayLabel(effortKey, locale = 'ru') {
+    const table = locale === 'en' ? EFFORT_LABELS_EN : EFFORT_LABELS_RU;
+    return table[effortKey] || '';
+  }
+
+  // Форматирует возраст чата в компактную нативную метку сайдбара ('5м', '7ч', '2д' / '5m', '7h', '2d').
+  function formatRelativeAgeShort(timestampSec, nowMs = Date.now(), locale = 'ru') {
+    const sec = Number(timestampSec || 0);
+    if (!Number.isFinite(sec) || sec <= 0) {
+      return '';
+    }
+    const diffSec = Math.max(0, Math.floor(nowMs / MS_PER_SECOND) - sec);
+    const isEnglish = locale === 'en';
+    if (diffSec < 60) {
+      return isEnglish ? 'now' : 'сейчас';
+    }
+    if (diffSec < SECONDS_PER_HOUR) {
+      const mins = Math.floor(diffSec / 60);
+      return `${mins}${isEnglish ? 'm' : 'м'}`;
+    }
+    if (diffSec < SECONDS_PER_DAY) {
+      const hours = Math.floor(diffSec / SECONDS_PER_HOUR);
+      return `${hours}${isEnglish ? 'h' : 'ч'}`;
+    }
+    const days = Math.floor(diffSec / SECONDS_PER_DAY);
+    if (days < 30) {
+      return `${days}${isEnglish ? 'd' : 'д'}`;
+    }
+    const months = Math.floor(days / 30);
+    return `${months}${isEnglish ? 'mo' : 'мес'}`;
+  }
+
+  // Сортирует массив вариантов усилия от максимального к минимальному (xhigh -> high -> medium -> low).
+  function sortEffortVariantsDescending(variants) {
+    return variants.slice().sort((first, second) => (
+      (EFFORT_RANK_MAP[second.effortKey] || 0) - (EFFORT_RANK_MAP[first.effortKey] || 0)
+    ));
+  }
+
+  // Строит нативный каталог семейств моделей с индивидуальными списками усилий для каждой модели и Orchestrator.
+  function buildModelFamiliesCatalog(modelGroups, effortIndex, clientModelConfigs, orchestratorPlanners) {
+    const families = [];
+    const seenFamilyKeys = new Set();
+    const configs = Array.isArray(clientModelConfigs) ? clientModelConfigs : [];
+
+    // Индексируем все доступные конфиги по familyKey для быстрого сбора реальных уровней размышления.
+    const configsByFamily = new Map();
+    for (let i = 0; i < configs.length; i += 1) {
+      const cfg = configs[i];
+      if (!cfg || cfg.disabled) {
+        continue;
+      }
+      const value = extractModelConfigValue(cfg);
+      if (value <= 0) {
+        continue;
+      }
+      const parsed = parseModelFamilyAndEffort(cfg.label, cfg.modelId);
+      const bucket = configsByFamily.get(parsed.familyKey) || [];
+      bucket.push({ ...parsed, value, label: String(cfg.label || ''), modelId: String(cfg.modelId || '') });
+      configsByFamily.set(parsed.familyKey, bucket);
+    }
+
+    // Собираем индекс усилий из нативного Map effortIndex (если он доступен в ModelContext).
+    const effortVariantsByBaseId = new Map();
+    if (effortIndex && typeof effortIndex.entries === 'function') {
+      for (const [baseId, innerMap] of effortIndex.entries()) {
+        if (!innerMap || typeof innerMap.entries !== 'function') {
+          continue;
+        }
+        const variants = [];
+        for (const [rawEffort, opt] of innerMap.entries()) {
+          if (!opt || opt.disabled) {
+            continue;
+          }
+          const value = extractModelConfigValue(opt);
+          const effortKey = String(rawEffort || '').toLowerCase();
+          if (value > 0 && EFFORT_RANK_MAP[effortKey]) {
+            variants.push({ effortKey, value, label: String(opt.label || '') });
+          }
+        }
+        if (variants.length > 0) {
+          effortVariantsByBaseId.set(String(baseId), sortEffortVariantsDescending(variants));
+        }
+      }
+    }
+
+    // Строим список планировщиков Orchestrator с индивидуальными усилиями каждого планировщика.
+    const plannerFamiliesMap = new Map();
+    const rawPlanners = Array.isArray(orchestratorPlanners) ? orchestratorPlanners : [];
+    for (let i = 0; i < rawPlanners.length; i += 1) {
+      const plannerOpt = rawPlanners[i];
+      if (!plannerOpt || plannerOpt.disabled) {
+        continue;
+      }
+      const value = extractModelConfigValue(plannerOpt);
+      if (value <= 0) {
+        continue;
+      }
+      const parsed = parseModelFamilyAndEffort(plannerOpt.label, plannerOpt.modelId);
+      if (!parsed.familyKey) {
+        continue;
+      }
+      let entry = plannerFamiliesMap.get(parsed.familyKey);
+      if (!entry) {
+        entry = {
+          familyKey: parsed.familyKey,
+          displayName: parsed.familyName,
+          efforts: [],
+          defaultValue: value,
+        };
+        plannerFamiliesMap.set(parsed.familyKey, entry);
+      }
+      if (parsed.effortKey && !entry.efforts.some((e) => e.effortKey === parsed.effortKey)) {
+        entry.efforts.push({ effortKey: parsed.effortKey, value, label: String(plannerOpt.label || '') });
+      }
+    }
+    const orchestratorPlannerFamilies = Array.from(plannerFamiliesMap.values()).map((entry) => ({
+      ...entry,
+      efforts: sortEffortVariantsDescending(entry.efforts),
+    }));
+
+    const addOptionToFamilies = (opt, groupName) => {
+      if (!opt || opt.disabled) {
+        return;
+      }
+      const value = extractModelConfigValue(opt);
+      if (value <= 0) {
+        return;
+      }
+      const parsed = parseModelFamilyAndEffort(opt.label, opt.modelId);
+      const familyKey = parsed.isOrchestrator ? 'orchestrator' : parsed.familyKey;
+      if (!familyKey || seenFamilyKeys.has(familyKey)) {
+        return;
+      }
+      seenFamilyKeys.add(familyKey);
+
+      if (parsed.isOrchestrator) {
+        families.push({
+          familyKey: 'orchestrator',
+          displayName: 'Orchestrator',
+          groupName: String(groupName || ''),
+          iconUri: String(opt.iconDetails?.uri || ''),
+          tagTitle: String(opt.tagTitle || ''),
+          isOrchestrator: true,
+          defaultValue: value,
+          defaultEffort: '',
+          efforts: [],
+          planners: orchestratorPlannerFamilies,
+        });
+        return;
+      }
+
+      // Ищем реальный список усилий сначала в нативном effortIndex, затем в clientModelConfigs.
+      let effortVariants = [];
+      const modelIdStr = String(opt.modelId || '');
+      const baseModelId = modelIdStr.replace(/-(?:xhigh|extra-?high|high|medium|med|low)$/i, '');
+      if (effortVariantsByBaseId.has(baseModelId)) {
+        effortVariants = effortVariantsByBaseId.get(baseModelId);
+      } else {
+        const sameFamily = configsByFamily.get(familyKey) || [];
+        const uniqueEfforts = new Map();
+        for (let j = 0; j < sameFamily.length; j += 1) {
+          const item = sameFamily[j];
+          if (item.effortKey && !uniqueEfforts.has(item.effortKey)) {
+            uniqueEfforts.set(item.effortKey, { effortKey: item.effortKey, value: item.value, label: item.label });
+          }
+        }
+        effortVariants = sortEffortVariantsDescending(Array.from(uniqueEfforts.values()));
+      }
+
+      families.push({
+        familyKey,
+        displayName: parsed.familyName,
+        groupName: String(groupName || ''),
+        iconUri: String(opt.iconDetails?.uri || ''),
+        tagTitle: String(opt.tagTitle || ''),
+        isOrchestrator: false,
+        defaultValue: value,
+        defaultEffort: parsed.effortKey || (effortVariants[0]?.effortKey || ''),
+        efforts: effortVariants,
+        planners: [],
+      });
+    };
+
+    if (Array.isArray(modelGroups) && modelGroups.length > 0) {
+      for (let g = 0; g < modelGroups.length; g += 1) {
+        const group = modelGroups[g];
+        const groupOptions = Array.isArray(group?.options) ? group.options : [];
+        for (let o = 0; o < groupOptions.length; o += 1) {
+          addOptionToFamilies(groupOptions[o], group.groupName || group.label || '');
+        }
+      }
+    } else {
+      for (let i = 0; i < configs.length; i += 1) {
+        addOptionToFamilies(configs[i], '');
+      }
+    }
+
+    return families;
+  }
+
+  // Разрешает итоговую модель (modelValue и orchestratorModelValue) для чата по выбранной в рассылке паре Модель + Усилие.
+  function resolveBroadcastTargetModel(modelFamilies, clientModelConfigs, currentModelValue, currentOrchValue, selection = {}) {
+    const chosenFamilyKey = String(selection.modelFamilyKey || 'keep');
+    const chosenEffortKey = String(selection.effortKey || 'keep').toLowerCase();
+    const chosenPlannerKey = String(selection.plannerFamilyKey || '');
+
+    if (!chosenFamilyKey || chosenFamilyKey === 'keep') {
+      return resolveModelVariantForEffort(clientModelConfigs, currentModelValue, chosenEffortKey, {
+        currentOrchestratorModelValue: currentOrchValue,
+      });
+    }
+
+    const family = (Array.isArray(modelFamilies) ? modelFamilies : []).find(
+      (entry) => entry.familyKey === chosenFamilyKey
+    );
+    if (!family) {
+      return resolveModelVariantForEffort(clientModelConfigs, currentModelValue, chosenEffortKey, {
+        currentOrchestratorModelValue: currentOrchValue,
+      });
+    }
+
+    if (family.isOrchestrator) {
+      const planner =
+        family.planners.find((p) => p.familyKey === chosenPlannerKey) ||
+        family.planners[0] ||
+        null;
+      let plannerValue = planner ? planner.defaultValue : 0;
+      let resolvedEffort = '';
+      let isExactMatch = true;
+      let resolvedLabel = family.displayName;
+      if (planner && planner.efforts.length > 0) {
+        const targetEffort = chosenEffortKey !== 'keep' && EFFORT_RANK_MAP[chosenEffortKey]
+          ? chosenEffortKey
+          : planner.efforts[0].effortKey;
+        const { picked, isExactMatch: exact } = pickClosestEffortCandidate(planner.efforts, targetEffort);
+        if (picked) {
+          plannerValue = picked.value;
+          resolvedEffort = picked.effortKey;
+          resolvedLabel = picked.label || planner.displayName;
+          isExactMatch = exact;
+        }
+      }
+      return {
+        modelValue: family.defaultValue,
+        orchestratorModelValue: plannerValue,
+        label: resolvedLabel,
+        familyName: planner ? `Orchestrator · ${planner.displayName}` : 'Orchestrator',
+        resolvedEffort,
+        requestedEffort: chosenEffortKey,
+        isExactMatch,
+        isOrchestrator: true,
+        changed: family.defaultValue !== Number(currentModelValue || 0) || plannerValue !== Number(currentOrchValue || 0),
+      };
+    }
+
+    if (!Array.isArray(family.efforts) || family.efforts.length === 0) {
+      return {
+        modelValue: family.defaultValue,
+        orchestratorModelValue: 0,
+        label: family.displayName,
+        familyName: family.displayName,
+        resolvedEffort: '',
+        requestedEffort: chosenEffortKey,
+        isExactMatch: true,
+        isOrchestrator: false,
+        changed: family.defaultValue !== Number(currentModelValue || 0),
+      };
+    }
+
+    const desiredEffort = chosenEffortKey !== 'keep' && EFFORT_RANK_MAP[chosenEffortKey]
+      ? chosenEffortKey
+      : (family.defaultEffort || family.efforts[0].effortKey);
+    const { picked, isExactMatch } = pickClosestEffortCandidate(family.efforts, desiredEffort);
+    return {
+      modelValue: picked.value,
+      orchestratorModelValue: 0,
+      label: picked.label || family.displayName,
+      familyName: family.displayName,
+      resolvedEffort: picked.effortKey,
+      requestedEffort: chosenEffortKey,
+      isExactMatch,
+      isOrchestrator: false,
+      changed: picked.value !== Number(currentModelValue || 0),
+    };
+  }
+
+  // Подбирает ближайший доступный вариант уровня размышления в массиве кандидатов одного семейства.
+  function pickClosestEffortCandidate(candidates, targetEffortKey) {
+    const exactMatch = candidates.find((candidate) => candidate.effortKey === targetEffortKey);
+    if (exactMatch) {
+      return { picked: exactMatch, isExactMatch: true };
+    }
+    const targetRank = EFFORT_RANK_MAP[targetEffortKey] || 0;
+    if (!targetRank || candidates.length === 0) {
+      return { picked: candidates[0] || null, isExactMatch: false };
+    }
+    let bestCandidate = candidates[0];
+    let bestDistance = Math.abs((EFFORT_RANK_MAP[bestCandidate.effortKey] || 0) - targetRank);
+    for (let i = 1; i < candidates.length; i += 1) {
+      const candidate = candidates[i];
+      const candidateRank = EFFORT_RANK_MAP[candidate.effortKey] || 0;
+      const distance = Math.abs(candidateRank - targetRank);
+      const bestRank = EFFORT_RANK_MAP[bestCandidate.effortKey] || 0;
+      if (distance < bestDistance || (distance === bestDistance && candidateRank < bestRank)) {
+        bestCandidate = candidate;
+        bestDistance = distance;
+      }
+    }
+    return { picked: bestCandidate, isExactMatch: false };
+  }
+
+  // Подбирает целевой planModel (или planner для Orchestrator) под заданный уровень размышления в рамках семейства чата.
+  function resolveModelVariantForEffort(clientModelConfigs, currentModelValue, targetEffortKey, options = {}) {
+    const normalizedEffort = String(targetEffortKey || 'keep').toLowerCase();
+    const numericCurrent = Number(currentModelValue || 0);
+    const configs = Array.isArray(clientModelConfigs) ? clientModelConfigs : [];
+    const currentConfig = findModelConfigBySelection(configs, numericCurrent);
+    const currentMeta = currentConfig
+      ? parseModelFamilyAndEffort(currentConfig.label, currentConfig.modelId)
+      : { familyName: '', familyKey: '', effortKey: '', isOrchestrator: false, plannerHint: '' };
+
+    if (!normalizedEffort || normalizedEffort === 'keep' || !EFFORT_RANK_MAP[normalizedEffort]) {
+      return {
+        modelValue: numericCurrent,
+        orchestratorModelValue: 0,
+        label: String(currentConfig?.label || ''),
+        familyName: currentMeta.familyName,
+        resolvedEffort: currentMeta.effortKey,
+        requestedEffort: normalizedEffort || 'keep',
+        isExactMatch: true,
+        isOrchestrator: currentMeta.isOrchestrator,
+        changed: false,
+      };
+    }
+
+    const enabledParsed = [];
+    for (let i = 0; i < configs.length; i += 1) {
+      const modelConfig = configs[i];
+      if (!modelConfig || modelConfig.disabled) {
+        continue;
+      }
+      const value = extractModelConfigValue(modelConfig);
+      if (value <= 0) {
+        continue;
+      }
+      const parsed = parseModelFamilyAndEffort(modelConfig.label, modelConfig.modelId);
+      enabledParsed.push({ ...parsed, value, label: String(modelConfig.label || '') });
+    }
+
+    if (currentMeta.isOrchestrator) {
+      const currentPlannerVal = Number(options.currentOrchestratorModelValue || 0);
+      const currentPlannerConfig = currentPlannerVal > 0
+        ? findModelConfigBySelection(configs, currentPlannerVal)
+        : null;
+      const plannerMeta = currentPlannerConfig
+        ? parseModelFamilyAndEffort(currentPlannerConfig.label, currentPlannerConfig.modelId)
+        : null;
+      const plannerCandidates = enabledParsed.filter((entry) => {
+        if (entry.isOrchestrator || !entry.effortKey) {
+          return false;
+        }
+        if (plannerMeta?.familyKey) {
+          return entry.familyKey === plannerMeta.familyKey;
+        }
+        return currentMeta.plannerHint ? entry.familyKey.includes(currentMeta.plannerHint) : false;
+      });
+      if (plannerCandidates.length === 0) {
+        return {
+          modelValue: numericCurrent,
+          orchestratorModelValue: currentPlannerVal,
+          label: String(currentConfig?.label || ''),
+          familyName: currentMeta.familyName,
+          resolvedEffort: '',
+          requestedEffort: normalizedEffort,
+          isExactMatch: false,
+          isOrchestrator: true,
+          changed: false,
+        };
+      }
+      const { picked, isExactMatch } = pickClosestEffortCandidate(plannerCandidates, normalizedEffort);
+      return {
+        modelValue: numericCurrent,
+        orchestratorModelValue: picked.value,
+        label: picked.label,
+        familyName: currentConfig?.label || currentMeta.familyName,
+        resolvedEffort: picked.effortKey,
+        requestedEffort: normalizedEffort,
+        isExactMatch,
+        isOrchestrator: true,
+        changed: picked.value !== currentPlannerVal,
+      };
+    }
+
+    if (!currentMeta.familyKey) {
+      return {
+        modelValue: numericCurrent,
+        orchestratorModelValue: 0,
+        label: String(currentConfig?.label || ''),
+        familyName: currentMeta.familyName,
+        resolvedEffort: currentMeta.effortKey,
+        requestedEffort: normalizedEffort,
+        isExactMatch: false,
+        isOrchestrator: false,
+        changed: false,
+      };
+    }
+
+    const sameFamilyEffortCandidates = enabledParsed.filter(
+      (entry) => !entry.isOrchestrator && entry.familyKey === currentMeta.familyKey && Boolean(entry.effortKey)
+    );
+    if (sameFamilyEffortCandidates.length === 0) {
+      return {
+        modelValue: numericCurrent,
+        orchestratorModelValue: 0,
+        label: String(currentConfig?.label || ''),
+        familyName: currentMeta.familyName,
+        resolvedEffort: currentMeta.effortKey,
+        requestedEffort: normalizedEffort,
+        isExactMatch: false,
+        isOrchestrator: false,
+        changed: false,
+      };
+    }
+
+    const { picked, isExactMatch } = pickClosestEffortCandidate(sameFamilyEffortCandidates, normalizedEffort);
+    return {
+      modelValue: picked.value,
+      orchestratorModelValue: 0,
+      label: picked.label,
+      familyName: picked.familyName,
+      resolvedEffort: picked.effortKey,
+      requestedEffort: normalizedEffort,
+      isExactMatch,
+      isOrchestrator: false,
+      changed: picked.value !== numericCurrent,
+    };
+  }
+
+  // Решает способ отправки сообщения с учётом объединения очереди Extra Send и нативной очереди Antigravity.
+  function resolveUnifiedSendAction({
+    hasExtraSendQueue = false,
+    isChatBusy = false,
+    hasNativeQueueItems = false,
+    isNativeQueueEnabled = true,
+    unifyNativeQueue = true,
+  } = {}) {
+    // 1. В чате уже есть очередь Extra Send — новое сообщение встаёт строго в её хвост.
+    if (hasExtraSendQueue) {
+      return 'enqueue-extra-send';
+    }
+    // 2. Очереди Extra Send нет, но чат занят или содержит нативную очередь Antigravity.
+    if (isChatBusy || hasNativeQueueItems) {
+      if (unifyNativeQueue && isNativeQueueEnabled) {
+        return 'send-native-queue';
+      }
+      // Нативная очередь Antigravity отключена и очереди Extra Send нет — отправляем сразу.
+      return 'send-immediate';
+    }
+    // 3. Чат свободен и обе очереди пусты — отправляем сразу.
+    return 'send-immediate';
+  }
+
+  // Определяет, нужно ли перехватить обычную отправку в композере, чтобы поставить сообщение ПОСЛЕ очереди Extra Send.
+  function shouldInterceptComposerSubmitForUnifiedQueue({
+    unifyNativeQueue = true,
+    isChatBusy = false,
+    hasExtraSendQueue = false,
+    isNativeQueueEnabled = true,
+    isAltModified = false,
+  } = {}) {
+    if (!unifyNativeQueue || !isChatBusy || !hasExtraSendQueue) {
+      return false;
+    }
+    // При включённой нативной очереди обычный Enter/клик = «в очередь», Alt+Enter/клик = «сразу».
+    // При выключенной нативной очереди обычный Enter/клик = «сразу», Alt+Enter/клик = «в очередь».
+    const isUserRequestingQueue = isNativeQueueEnabled ? !isAltModified : isAltModified;
+    return isUserRequestingQueue;
+  }
+
+  // Формирует статус элемента очереди с режимом 'queue' (ожидает освобождения чата и нативной очереди).
+  function evaluateQueuedItem(item, options = {}, locale = 'ru') {
+    const isEnglish = locale === 'en';
+    const nativeQueueCount = Math.max(0, Number(options.nativeQueueCount || 0));
+    const aheadExtraSendCount = Math.max(0, Number(options.aheadExtraSendCount || 0));
+    const isChatRunningNow = Boolean(options.isChatRunning);
+
+    if (aheadExtraSendCount > 0) {
+      return {
+        ready: false,
+        statusText: isEnglish
+          ? `After #${aheadExtraSendCount} in Extra Send queue…`
+          : `После #${aheadExtraSendCount} в очереди Extra Send…`,
+      };
+    }
+    if (nativeQueueCount > 0) {
+      return {
+        ready: false,
+        statusText: isEnglish
+          ? `After Antigravity queue (${nativeQueueCount})…`
+          : `После очереди Antigravity (${nativeQueueCount})…`,
+      };
+    }
+    if (isChatRunningNow) {
+      return {
+        ready: false,
+        statusText: isEnglish
+          ? 'Waiting for current response to finish…'
+          : 'Ждёт завершения текущего ответа…',
+      };
+    }
+    return {
+      ready: true,
+      statusText: isEnglish ? 'Ready to send…' : 'Готово к отправке…',
+    };
+  }
+
+  // Валидирует и очищает сохранённые группы чатов для мультирассылки.
+  function sanitizeBroadcastGroups(rawGroups) {
+    if (!Array.isArray(rawGroups)) {
+      return [];
+    }
+    const sanitized = [];
+    const seenIds = new Set();
+    for (let i = 0; i < rawGroups.length && sanitized.length < 24; i += 1) {
+      const group = rawGroups[i];
+      if (!group || typeof group !== 'object') {
+        continue;
+      }
+      const cleanName = String(group.name || '').trim().slice(0, 36);
+      const rawChatIds = Array.isArray(group.chatIds) ? group.chatIds : [];
+      const chatIds = Array.from(
+        new Set(rawChatIds.map((id) => String(id || '').trim()).filter((id) => id && id !== '__home__'))
+      );
+      if (!cleanName || chatIds.length === 0) {
+        continue;
+      }
+      const groupId = String(group.id || `grp-${i + 1}`);
+      if (seenIds.has(groupId)) {
+        continue;
+      }
+      seenIds.add(groupId);
+      sanitized.push({ id: groupId, name: cleanName, chatIds });
+    }
+    return sanitized;
   }
 
   // Проверяет, готов ли первый элемент конкретного чата к отправке в данный тик планировщика.
@@ -1754,12 +2610,16 @@ function createExtraSendCore() {
     if (Number(candidate.nextAttemptAt || 0) > rules.nowMs) {
       return false;
     }
-    if (rules.shouldWaitForIdle && !isHomeChat && rules.checkChatRunning(chatId)) {
+    const mustWaitForIdle = candidate.mode === 'queue' || rules.shouldWaitForIdle;
+    if (mustWaitForIdle && !isHomeChat && rules.checkChatRunning(chatId)) {
       return false;
     }
     const lastSentAt = Number(rules.lastSentMap[chatId] || 0);
     if (lastSentAt > 0 && rules.nowMs - lastSentAt < rules.queueGapMs) {
       return false;
+    }
+    if (candidate.mode === 'queue') {
+      return true;
     }
     if (candidate.mode === 'timer') {
       return evaluateScheduledItem(candidate, rules.modSettings, rules.nowMs).ready;
@@ -1868,6 +2728,17 @@ function createExtraSendCore() {
     canDeliverViaDirectRpc,
     isQuotaRpcErrorMessage,
     resolveModelValueForChat,
+    extractModelConfigValue,
+    parseModelFamilyAndEffort,
+    formatEffortDisplayLabel,
+    formatRelativeAgeShort,
+    buildModelFamiliesCatalog,
+    resolveModelVariantForEffort,
+    resolveBroadcastTargetModel,
+    resolveUnifiedSendAction,
+    shouldInterceptComposerSubmitForUnifiedQueue,
+    evaluateQueuedItem,
+    sanitizeBroadcastGroups,
     stripHeavyMediaForLocalStorage,
     evaluateQuotaReset,
     evaluateScheduledItem,
@@ -1885,6 +2756,35 @@ function sleep(durationMs) {
 // Нормализует текст для надёжного сравнения черновика и вставленного сообщения (убирает BOM/ZWSP и CRLF).
 function normalizeComparableText(text) {
   return String(text || '').replace(/\r\n/g, '\n').replace(/\u200B/g, '').trim();
+}
+
+// Читает текст DOM-элемента, разделяя склеенные соседние <span> и стыки латиницы/кириллицы.
+function readNormalizedElementText(element) {
+  if (!element) {
+    return '';
+  }
+  const textChunks = [];
+  try {
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    let textNode = walker.nextNode();
+    while (textNode) {
+      const trimmedChunk = String(textNode.nodeValue || '').replace(/\s+/g, ' ').trim();
+      if (trimmedChunk) {
+        textChunks.push(trimmedChunk);
+      }
+      textNode = walker.nextNode();
+    }
+  } catch {
+    // Если TreeWalker недоступен для узла, откатываемся к обычному textContent.
+    return String(element.textContent || '').replace(/\s+/g, ' ').trim();
+  }
+  return textChunks
+    .join(' ')
+    .replace(/([A-Za-z])([А-ЯЁа-яё])/g, '$1 $2')
+    .replace(/([0-9])([А-ЯЁ])/g, '$1 $2')
+    .replace(/([А-ЯЁа-яё])([A-Za-z])/g, '$1 $2')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 // Проверяет, соответствует ли нажатие клавиши заданной пользователем комбинации (например 'Alt+Enter').
@@ -2167,7 +3067,12 @@ function sanitizeStoredItems(rawItems, shouldMarkRecovered = false) {
     if (!extraSendCore.hasQueueablePayload(itemText, attachments)) {
       continue;
     }
-    const mode = rawItem.mode === 'quota-reset' ? 'quota-reset' : 'timer';
+    let mode = 'timer';
+    if (rawItem.mode === 'quota-reset') {
+      mode = 'quota-reset';
+    } else if (rawItem.mode === 'queue') {
+      mode = 'queue';
+    }
     const isKnownStatus = ['pending', 'missed', 'failed'].includes(rawItem.status);
     const status = isKnownStatus ? rawItem.status : 'pending';
     let pool = '';
@@ -2176,6 +3081,16 @@ function sanitizeStoredItems(rawItems, shouldMarkRecovered = false) {
     }
     const baseline = mode === 'quota-reset' && rawItem.baseline && typeof rawItem.baseline === 'object'
       ? rawItem.baseline
+      : null;
+    const rawEffort = String(rawItem.effortOverride || '').toLowerCase();
+    const effortOverride = ['low', 'medium', 'high', 'xhigh'].includes(rawEffort) ? rawEffort : '';
+    const modelOverride = rawItem.modelOverride && typeof rawItem.modelOverride === 'object'
+      ? {
+        modelFamilyKey: String(rawItem.modelOverride.modelFamilyKey || 'keep'),
+        plannerFamilyKey: String(rawItem.modelOverride.plannerFamilyKey || ''),
+        effortKey: String(rawItem.modelOverride.effortKey || effortOverride || 'keep'),
+        label: String(rawItem.modelOverride.label || ''),
+      }
       : null;
 
     sanitized.push({
@@ -2191,6 +3106,8 @@ function sanitizeStoredItems(rawItems, shouldMarkRecovered = false) {
       sendAt: mode === 'timer' ? Number(rawItem.sendAt || 0) : 0,
       pool,
       baseline,
+      effortOverride,
+      modelOverride,
       resetConfirmedAt: Number(rawItem.resetConfirmedAt || 0),
       retries: Number(rawItem.retries || 0),
       lastError: String(rawItem.lastError || ''),
@@ -2206,12 +3123,14 @@ function sanitizeStoredItems(rawItems, shouldMarkRecovered = false) {
 // 4. Хранилище очереди, уведомления и звуковой отклик
 // ============================================================================
 
-// Сохраняет очередь синхронно в localStorage и с дебаунсом в постоянное JSON-хранилище хоста.
+// Сохраняет очередь, группы мультирассылки и последние предпочтения синхронно в localStorage и с дебаунсом в ctx.storage.
 function persistQueue() {
   const payload = {
-    version: 2,
+    version: 3,
     paused: isQueuePaused,
     updatedAt: Date.now(),
+    broadcastGroups: broadcastGroups.slice(0, MAX_BROADCAST_GROUPS),
+    broadcastPrefs: lastBroadcastPrefs,
     items: queueItems.map((item) => ({
       id: item.id,
       text: item.text,
@@ -2225,6 +3144,8 @@ function persistQueue() {
       sendAt: item.sendAt,
       pool: item.pool,
       baseline: item.baseline,
+      effortOverride: item.effortOverride || '',
+      modelOverride: item.modelOverride || null,
       resetConfirmedAt: item.resetConfirmedAt,
       retries: item.retries,
       lastError: item.lastError,
@@ -2246,6 +3167,13 @@ function persistQueue() {
     }
   }
 
+  try {
+    localStorage.setItem(LOCAL_STORAGE_GROUPS_KEY, JSON.stringify(broadcastGroups));
+    localStorage.setItem(LOCAL_STORAGE_BROADCAST_PREFS_KEY, JSON.stringify(lastBroadcastPrefs));
+  } catch {
+    // Ошибка записи зеркала групп в localStorage не критична — данные дублируются в ctx.storage.
+  }
+
   if (saveQueueTimerId) {
     clearTimeout(saveQueueTimerId);
   }
@@ -2260,7 +3188,27 @@ function persistQueue() {
   }, STORAGE_PERSIST_DEBOUNCE_MS);
 }
 
-// Загружает наиболее свежую копию очереди из localStorage и ctx.storage при старте мода.
+// Нормализует сохранённые предпочтения последнего запуска мультирассылки.
+function sanitizeBroadcastPrefs(rawPrefs) {
+  const safeChatIds = Array.isArray(rawPrefs?.chatIds)
+    ? Array.from(new Set(rawPrefs.chatIds.map((id) => String(id || '').trim()).filter((id) => id && id !== HOME_CHAT_ID)))
+    : [];
+  const safeModelFamily = String(rawPrefs?.modelFamily || 'keep').trim() || 'keep';
+  const safePlannerFamily = String(rawPrefs?.plannerFamily || '').trim();
+  const rawEffort = String(rawPrefs?.effort || 'keep').toLowerCase();
+  const safeEffort = ['keep', 'low', 'medium', 'high', 'xhigh'].includes(rawEffort) ? rawEffort : 'keep';
+  const rawDelivery = String(rawPrefs?.deliveryMode || 'now');
+  const safeDelivery = ['now', 'quota-reset', 'timer'].includes(rawDelivery) ? rawDelivery : 'now';
+  return {
+    chatIds: safeChatIds,
+    modelFamily: safeModelFamily,
+    plannerFamily: safePlannerFamily,
+    effort: safeEffort,
+    deliveryMode: safeDelivery,
+  };
+}
+
+// Загружает наиболее свежую копию очереди и групп мультирассылки из localStorage и ctx.storage при старте мода.
 async function loadPersistedQueue() {
   let localStorageData = null;
   try {
@@ -2291,6 +3239,12 @@ async function loadPersistedQueue() {
   if (chosenSource) {
     isQueuePaused = Boolean(chosenSource.paused);
     queueItems = sanitizeStoredItems(chosenSource.items, true);
+    if (Array.isArray(chosenSource.broadcastGroups)) {
+      broadcastGroups = extraSendCore.sanitizeBroadcastGroups(chosenSource.broadcastGroups);
+    }
+    if (chosenSource.broadcastPrefs && typeof chosenSource.broadcastPrefs === 'object') {
+      lastBroadcastPrefs = sanitizeBroadcastPrefs(chosenSource.broadcastPrefs);
+    }
     const nowMs = Date.now();
     let hasStatusChanges = false;
     for (let itemIndex = 0; itemIndex < queueItems.length; itemIndex += 1) {
@@ -2305,6 +3259,27 @@ async function loadPersistedQueue() {
     }
     if (hasStatusChanges) {
       persistQueue();
+    }
+  }
+
+  if (broadcastGroups.length === 0) {
+    try {
+      const rawGroupsJson = localStorage.getItem(LOCAL_STORAGE_GROUPS_KEY);
+      if (rawGroupsJson) {
+        broadcastGroups = extraSendCore.sanitizeBroadcastGroups(JSON.parse(rawGroupsJson));
+      }
+    } catch {
+      // Некорректный JSON групп в localStorage безопасно пропускаем.
+    }
+  }
+  if (lastBroadcastPrefs.chatIds.length === 0) {
+    try {
+      const rawPrefsJson = localStorage.getItem(LOCAL_STORAGE_BROADCAST_PREFS_KEY);
+      if (rawPrefsJson) {
+        lastBroadcastPrefs = sanitizeBroadcastPrefs(JSON.parse(rawPrefsJson));
+      }
+    } catch {
+      // Некорректный JSON предпочтений рассылки в localStorage безопасно пропускаем.
     }
   }
   syncQueueBar(true);
@@ -2422,10 +3397,13 @@ function findReactRootFiber() {
   return rootElement[reactRootKey]?.current || rootElement[reactRootKey] || null;
 }
 
-// Обходит дерево React Fiber от #root, чтобы найти TanStack Router, Connect RPC-клиент и контекст моделей.
+// Обходит дерево React Fiber от #root, чтобы найти Router, RPC-клиент, модели, траектории и настройки очереди.
 function scanAntigravityContexts(force = false) {
   const nowMs = Date.now();
-  if (!force && cachedRouter && cachedRpcClient && nowMs - lastFiberScanAt < FIBER_SCAN_CACHE_TTL_MS) {
+  const hasAllPrimary = Boolean(
+    cachedRouter && cachedRpcClient && cachedTrajectoriesContext && cachedPrefStore
+  );
+  if (!force && hasAllPrimary && nowMs - lastFiberScanAt < FIBER_SCAN_CACHE_TTL_MS) {
     return;
   }
   if (!force && nowMs - lastFiberScanAt < FIBER_SCAN_MIN_INTERVAL_MS) {
@@ -2442,6 +3420,9 @@ function scanAntigravityContexts(force = false) {
     let foundRouter = null;
     let foundRpcClient = null;
     let foundModelContext = null;
+    let foundTrajectoriesContext = null;
+    let foundPrefStore = null;
+    let foundInputComponentConfig = null;
     const stack = [startFiber];
     let visitedCount = 0;
 
@@ -2466,7 +3447,45 @@ function scanAntigravityContexts(force = false) {
         if (!foundModelContext && typeof contextValue.refreshModels === 'function') {
           foundModelContext = contextValue;
         }
-        if (foundRouter && foundRpcClient && foundModelContext) {
+        if (
+          !foundTrajectoriesContext &&
+          typeof contextValue.peek === 'function' &&
+          typeof contextValue.subscribe === 'function'
+        ) {
+          foundTrajectoriesContext = contextValue;
+        }
+        if (!foundPrefStore) {
+          if (typeof contextValue.getPrefValue === 'function') {
+            foundPrefStore = contextValue;
+          } else if (typeof contextValue.getState === 'function') {
+            try {
+              const prefState = contextValue.getState();
+              if (prefState && typeof prefState.getPrefValue === 'function') {
+                foundPrefStore = contextValue;
+              }
+            } catch {
+              // Сторонний store может требовать аргументов; просто пропускаем.
+            }
+          }
+        }
+        if (!foundInputComponentConfig && typeof contextValue.get === 'function') {
+          try {
+            const inputCfg = contextValue.get('inputComponent');
+            if (inputCfg && typeof inputCfg === 'object') {
+              foundInputComponentConfig = inputCfg;
+            }
+          } catch {
+            // Игнорируем нецелевые Map-подобные контексты.
+          }
+        }
+        if (
+          foundRouter &&
+          foundRpcClient &&
+          foundModelContext &&
+          foundTrajectoriesContext &&
+          foundPrefStore &&
+          foundInputComponentConfig
+        ) {
           break;
         }
       }
@@ -2486,6 +3505,15 @@ function scanAntigravityContexts(force = false) {
     }
     if (foundModelContext) {
       cachedModelContext = foundModelContext;
+    }
+    if (foundTrajectoriesContext) {
+      cachedTrajectoriesContext = foundTrajectoriesContext;
+    }
+    if (foundPrefStore) {
+      cachedPrefStore = foundPrefStore;
+    }
+    if (foundInputComponentConfig) {
+      cachedInputComponentConfig = foundInputComponentConfig;
     }
   } catch {
     // Структура React Fiber может временно перестраиваться во время горячей перезагрузки.
@@ -2512,6 +3540,346 @@ function findAntigravityRpcClient() {
 function findAntigravityModelContext() {
   scanAntigravityContexts(false);
   return cachedModelContext;
+}
+
+// Возвращает TrajectoriesContextProvider для чтения живой нативной очереди pendingAgentMessages любого чата.
+function findAntigravityTrajectoriesContext() {
+  if (!cachedTrajectoriesContext) {
+    scanAntigravityContexts(false);
+  }
+  return cachedTrajectoriesContext;
+}
+
+// Читает активную стратегию доставки нативной очереди Antigravity (2 = WHEN_IDLE, 1 = NEXT_INVOCATION).
+function readNativeDeliveryStrategy() {
+  if (!cachedPrefStore || !cachedInputComponentConfig) {
+    scanAntigravityContexts(false);
+  }
+  try {
+    let rawPrefValue;
+    if (cachedPrefStore) {
+      if (typeof cachedPrefStore.getPrefValue === 'function') {
+        rawPrefValue = cachedPrefStore.getPrefValue('queuedMessageDeliveryStrategy');
+      } else if (typeof cachedPrefStore.getState === 'function') {
+        rawPrefValue = cachedPrefStore.getState()?.getPrefValue?.('queuedMessageDeliveryStrategy');
+      }
+    }
+    if (rawPrefValue === NATIVE_DELIVERY_WHEN_IDLE || rawPrefValue === 'WHEN_IDLE') {
+      return NATIVE_DELIVERY_WHEN_IDLE;
+    }
+    if (rawPrefValue === NATIVE_DELIVERY_NEXT_INVOCATION || rawPrefValue === 'NEXT_INVOCATION') {
+      return NATIVE_DELIVERY_NEXT_INVOCATION;
+    }
+  } catch {
+    // При недоступности хранилища настроек используем системный fallback Antigravity.
+  }
+  const sendImmediatelyDefault = Boolean(cachedInputComponentConfig?.sendImmediatelyByDefault);
+  return sendImmediatelyDefault ? NATIVE_DELIVERY_NEXT_INVOCATION : NATIVE_DELIVERY_WHEN_IDLE;
+}
+
+// Проверяет, включена ли в настройках Antigravity нативная очередь сообщений (WHEN_IDLE).
+function isNativeQueueEnabled() {
+  if (!cachedInputComponentConfig) {
+    scanAntigravityContexts(false);
+  }
+  if (cachedInputComponentConfig?.enableMidTurnQueueing === false) {
+    return false;
+  }
+  return readNativeDeliveryStrategy() === NATIVE_DELIVERY_WHEN_IDLE;
+}
+
+// Возвращает массив ожидающих сообщений в нативной очереди Antigravity (WHEN_IDLE) для указанного чата.
+function getNativeQueuedMessages(cascadeId) {
+  if (!cascadeId || cascadeId === HOME_CHAT_ID) {
+    return [];
+  }
+  const trajCtx = findAntigravityTrajectoriesContext();
+  if (!trajCtx || typeof trajCtx.peek !== 'function') {
+    return [];
+  }
+  try {
+    const agentState = trajCtx.peek(cascadeId)?.getState?.();
+    const pendingList = agentState?.pendingAgentMessages;
+    if (!Array.isArray(pendingList) || pendingList.length === 0) {
+      return [];
+    }
+    const whenIdleList = pendingList.filter(
+      (msg) => msg && (msg.deliveryStrategy === NATIVE_DELIVERY_WHEN_IDLE || msg.deliveryStrategy === 'WHEN_IDLE')
+    );
+    if (whenIdleList.length > 0) {
+      lastNativeQueueNonEmptyAt[cascadeId] = Date.now();
+    }
+    return whenIdleList;
+  } catch {
+    // Контекст траектории мог не успеть гидрироваться для фонового чата.
+    return [];
+  }
+}
+
+// Проверяет, есть ли у указанного чата ожидающие сообщения в очереди Extra Send.
+function hasPendingExtraSendItems(cascadeId) {
+  const targetId = String(cascadeId || HOME_CHAT_ID);
+  return queueItems.some((item) => item.cascadeId === targetId && item.status === 'pending');
+}
+
+// Возвращает живой каталог семейств моделей с индивидуальными уровнями размышления из ModelContext/Redux.
+function readLiveModelCatalog() {
+  const reduxState = ctx.state.getReduxState();
+  const userStatus = reduxState?.userStatus?.userStatus || reduxState?.userStatus || null;
+  const clientModelConfigs = userStatus?.cascadeModelConfigData?.clientModelConfigs || [];
+  const modelCtx = findAntigravityModelContext();
+  const modelFamilies = extraSendCore.buildModelFamiliesCatalog(
+    modelCtx?.groups || null,
+    modelCtx?.effortIndex || null,
+    clientModelConfigs,
+    modelCtx?.orchestratorPlanners || null
+  );
+  return { modelFamilies, clientModelConfigs };
+}
+
+// Переключает селектор модели и уровня размышления целевого чата в Redux (Вариант Б) и возвращает итоговый planModel.
+function applyChatModelAndEffortSelection(cascadeId, selection) {
+  const normalizedSelection = typeof selection === 'string'
+    ? { modelFamilyKey: 'keep', plannerFamilyKey: '', effortKey: selection }
+    : {
+      modelFamilyKey: String(selection?.modelFamilyKey || 'keep'),
+      plannerFamilyKey: String(selection?.plannerFamilyKey || ''),
+      effortKey: String(selection?.effortKey || 'keep').toLowerCase(),
+    };
+
+  const reduxStore = ctx.state.findReduxStore();
+  const reduxState = reduxStore?.getState?.() || ctx.state.getReduxState();
+  const { modelFamilies, clientModelConfigs } = readLiveModelCatalog();
+  const currentModelValue = extraSendCore.resolveModelValueForChat(reduxState, cascadeId);
+  const currentOrchValue = Number(reduxState?.modelSelection?.orchestratorByConversation?.[cascadeId] || 0);
+
+  const resolution = extraSendCore.resolveBroadcastTargetModel(
+    modelFamilies,
+    clientModelConfigs,
+    currentModelValue,
+    currentOrchValue,
+    normalizedSelection
+  );
+
+  const hasOverride =
+    normalizedSelection.modelFamilyKey !== 'keep' ||
+    (normalizedSelection.effortKey && normalizedSelection.effortKey !== 'keep');
+
+  if (
+    reduxStore &&
+    typeof reduxStore.dispatch === 'function' &&
+    cascadeId &&
+    cascadeId !== HOME_CHAT_ID &&
+    hasOverride
+  ) {
+    try {
+      if (resolution.isOrchestrator) {
+        if (resolution.modelValue > 0 && resolution.modelValue !== currentModelValue) {
+          reduxStore.dispatch({
+            type: 'modelSelection/modelPicked',
+            payload: {
+              conversationId: cascadeId,
+              model: resolution.modelValue,
+              fallbackConversationId: cascadeId,
+            },
+          });
+        }
+        if (resolution.orchestratorModelValue > 0) {
+          reduxStore.dispatch({
+            type: 'modelSelection/orchestratorModelPicked',
+            payload: {
+              conversationId: cascadeId,
+              model: resolution.orchestratorModelValue,
+            },
+          });
+        }
+      } else if (resolution.modelValue > 0) {
+        // fallbackConversationId обновляет только byConversation[cascadeId], не затирая глобальный default.
+        reduxStore.dispatch({
+          type: 'modelSelection/modelPicked',
+          payload: {
+            conversationId: cascadeId,
+            model: resolution.modelValue,
+            fallbackConversationId: cascadeId,
+          },
+        });
+      }
+    } catch {
+      // Если Redux action не принят, всё равно передадим planModel напрямую в RPC-запросе.
+    }
+  }
+  return resolution;
+}
+
+// Считывает уже отрендеренные в сайдбаре эмодзи чатов (например от мода Emoji Chat), если они есть.
+function readLiveSidebarEmojisMap() {
+  const emojiMap = new Map();
+  try {
+    const prefixes = document.querySelectorAll('[data-ag-cr-ec-prefix="1"][data-ec-cascade-id]');
+    for (let i = 0; i < prefixes.length; i += 1) {
+      const el = prefixes[i];
+      const cascadeId = el.getAttribute('data-ec-cascade-id');
+      const emoji = el.getAttribute('data-ec-emoji');
+      if (cascadeId && emoji) {
+        emojiMap.set(cascadeId, emoji);
+      }
+    }
+  } catch {
+    // Отсутствие эмодзи-префиксов безопасно игнорируется.
+  }
+  return emojiMap;
+}
+
+// Возвращает нативную древовидную структуру проектов и чатов сайдбара (без архивных и сабагентов).
+function listAvailableBroadcastChats() {
+  const reduxState = ctx.state.getReduxState();
+  const summariesBundle = ctx.state.getTrajectorySummaries();
+  const mergedSummaries = {
+    ...(summariesBundle?.fallback || {}),
+    ...(summariesBundle?.primary || {}),
+  };
+  const indexes = reduxState?.trajectorySummaries?.indexes || {};
+  const sidebarIndex = indexes.sidebar && typeof indexes.sidebar === 'object' ? indexes.sidebar : null;
+  const archivedIndex = indexes.archived && typeof indexes.archived === 'object' ? indexes.archived : null;
+  const pinnedIndex = indexes.pinned && typeof indexes.pinned === 'object' ? indexes.pinned : null;
+  const hasSidebarFilter = Boolean(sidebarIndex && Object.keys(sidebarIndex).length > 0);
+
+  const projects = Array.isArray(reduxState?.sidebarProjects?.projects) ? reduxState.sidebarProjects.projects : [];
+  const projectNameById = new Map();
+  const projectOrderById = new Map();
+  for (let i = 0; i < projects.length; i += 1) {
+    const project = projects[i];
+    if (project?.id) {
+      projectNameById.set(String(project.id), String(project.name || ''));
+      projectOrderById.set(String(project.id), i);
+    }
+  }
+
+  const activeChatId = getCurrentChatId();
+  const activeProjectId = activeChatId && activeChatId !== HOME_CHAT_ID
+    ? (resolveProjectIdForChat(activeChatId) || 'outside-of-project')
+    : '';
+  const { modelFamilies, clientModelConfigs } = readLiveModelCatalog();
+  const sidebarEmojis = readLiveSidebarEmojisMap();
+
+  const chats = [];
+  for (const [cascadeId, summary] of Object.entries(mergedSummaries)) {
+    if (!cascadeId || cascadeId === HOME_CHAT_ID || !summary || typeof summary !== 'object') {
+      continue;
+    }
+    if (archivedIndex && archivedIndex[cascadeId]) {
+      continue;
+    }
+    if (hasSidebarFilter && !sidebarIndex[cascadeId] && cascadeId !== activeChatId) {
+      continue;
+    }
+    const rawTitle = String(summary.summary || '').trim();
+    if (!rawTitle) {
+      continue;
+    }
+    const rawProjectId = String(summary.trajectoryMetadata?.projectId || resolveProjectIdForChat(cascadeId) || '');
+    const projectId = rawProjectId && rawProjectId !== 'outside-of-project' && projectNameById.has(rawProjectId)
+      ? rawProjectId
+      : 'outside-of-project';
+    const projectName = projectId === 'outside-of-project'
+      ? tr('Вне проекта', 'Outside of project')
+      : (projectNameById.get(projectId) || tr('Вне проекта', 'Outside of project'));
+    const lastModifiedSec = extraSendCore.parseTimestampSec(summary.lastModifiedTime || summary.createdTime);
+    const currentModelValue = extraSendCore.resolveModelValueForChat(reduxState, cascadeId);
+    const currentOrchValue = Number(reduxState?.modelSelection?.orchestratorByConversation?.[cascadeId] || 0);
+    const matchedConfig = clientModelConfigs.find(
+      (cfg) => extraSendCore.extractModelConfigValue(cfg) === currentModelValue
+    );
+    const parsedModel = extraSendCore.parseModelFamilyAndEffort(
+      matchedConfig?.label || '',
+      matchedConfig?.modelId || ''
+    );
+    const isRunning = Boolean(ctx.state.isSummaryRunning(summary) || ctx.state.isSummaryWaiting(summary));
+    const isPinned = Boolean(pinnedIndex && pinnedIndex[cascadeId]);
+    const nativeQueueCount = getNativeQueuedMessages(cascadeId).length;
+    const extraSendCount = queueItems.filter(
+      (item) => item.cascadeId === cascadeId && item.status === 'pending'
+    ).length;
+
+    chats.push({
+      cascadeId,
+      title: rawTitle.slice(0, CHAT_TITLE_MAX_LENGTH),
+      emoji: sidebarEmojis.get(cascadeId) || '',
+      projectId,
+      projectName,
+      isCurrentProject: Boolean(activeProjectId && projectId === activeProjectId),
+      isCurrentChat: cascadeId === activeChatId,
+      isPinned,
+      lastModifiedSec,
+      isRunning,
+      nativeQueueCount,
+      extraSendCount,
+      currentModelValue,
+      currentOrchValue,
+      currentModelLabel: String(matchedConfig?.label || ''),
+      familyName: parsedModel.familyName,
+      currentEffortKey: parsedModel.effortKey,
+      isOrchestrator: parsedModel.isOrchestrator,
+    });
+  }
+
+  // Группируем чаты по проектам в нативном порядке сайдбара (активный проект первым, «Вне проекта» последним).
+  const groupMap = new Map();
+  for (let i = 0; i < chats.length; i += 1) {
+    const chat = chats[i];
+    let group = groupMap.get(chat.projectId);
+    if (!group) {
+      group = {
+        projectId: chat.projectId,
+        projectName: chat.projectName,
+        isCurrentProject: chat.isCurrentProject,
+        isOutsideProject: chat.projectId === 'outside-of-project',
+        order: projectOrderById.has(chat.projectId) ? projectOrderById.get(chat.projectId) : 9999,
+        latestModifiedSec: 0,
+        chats: [],
+      };
+      groupMap.set(chat.projectId, group);
+    }
+    group.chats.push(chat);
+    if (chat.lastModifiedSec > group.latestModifiedSec) {
+      group.latestModifiedSec = chat.lastModifiedSec;
+    }
+  }
+
+  const projectGroups = Array.from(groupMap.values());
+  for (let i = 0; i < projectGroups.length; i += 1) {
+    projectGroups[i].chats.sort((first, second) => {
+      if (first.isPinned !== second.isPinned) {
+        return first.isPinned ? -1 : 1;
+      }
+      if (first.lastModifiedSec !== second.lastModifiedSec) {
+        return second.lastModifiedSec - first.lastModifiedSec;
+      }
+      return first.title.localeCompare(second.title);
+    });
+  }
+
+  projectGroups.sort((first, second) => {
+    if (first.isCurrentProject !== second.isCurrentProject) {
+      return first.isCurrentProject ? -1 : 1;
+    }
+    if (first.isOutsideProject !== second.isOutsideProject) {
+      return first.isOutsideProject ? 1 : -1;
+    }
+    if (first.latestModifiedSec !== second.latestModifiedSec) {
+      return second.latestModifiedSec - first.latestModifiedSec;
+    }
+    return first.order - second.order;
+  });
+
+  return {
+    chats,
+    projectGroups,
+    activeProjectId,
+    activeProjectName: projectNameById.get(activeProjectId) || '',
+    clientModelConfigs,
+    modelFamilies,
+  };
 }
 
 // Определяет projectId для указанного чата, чтобы TanStack Router открывал правильный проект.
@@ -3704,20 +5072,25 @@ function buildFinalAttachmentsForEnqueue(capturedSnapshot, finalText) {
 // Возвращает человекочитаемую подпись сообщения для тостов и уведомлений (учитывает сообщения только с вложениями).
 function formatItemPreviewForNotice(item) {
   const trimmedText = String(item?.text || '').trim().replace(/\s+/g, ' ');
-  const summary = extraSendCore.summarizeComposerAttachments(item?.attachments);
+  const summary = extraSendCore.summarizeComposerAttachments(item?.attachments, activeLocale);
   if (trimmedText) {
     const clipped = trimmedText.slice(0, TOAST_PREVIEW_MAX_LENGTH);
     const ellipsis = trimmedText.length > TOAST_PREVIEW_MAX_LENGTH ? '…' : '';
     const suffix = summary.shortLabel ? ` (${summary.shortLabel})` : '';
-    return `«${clipped}${ellipsis}»${suffix}`;
+    return activeLocale === 'en'
+      ? `"${clipped}${ellipsis}"${suffix}`
+      : `«${clipped}${ellipsis}»${suffix}`;
   }
-  return summary.shortLabel ? `вложения (${summary.shortLabel})` : 'сообщение';
+  if (summary.shortLabel) {
+    return tr(`вложения (${summary.shortLabel})`, `attachments (${summary.shortLabel})`);
+  }
+  return tr('сообщение', 'message');
 }
 
 // Возвращает отображаемое название чата из Redux summaries или из строки сайдбара.
 function getChatTitleForId(cascadeId) {
   if (!cascadeId || cascadeId === HOME_CHAT_ID) {
-    return 'Новый чат';
+    return tr('Новый разговор', 'New conversation');
   }
   try {
     const summaries = ctx.state.getTrajectorySummaries();
@@ -3733,7 +5106,7 @@ function getChatTitleForId(cascadeId) {
       `[data-testid="conversation-row-sidebar"][data-cascade-id="${CSS.escape(cascadeId)}"]`
     );
     if (sidebarRow) {
-      const cleanedTitle = String(sidebarRow.textContent || '').replace(/Ctrl\+\d+.*$/i, '').trim();
+      const cleanedTitle = readNormalizedElementText(sidebarRow).replace(/Ctrl\+\d+.*$/i, '').trim();
       if (cleanedTitle) {
         return cleanedTitle.slice(0, CHAT_TITLE_MAX_LENGTH);
       }
@@ -3741,10 +5114,10 @@ function getChatTitleForId(cascadeId) {
   } catch {
     // Строка чата может быть не отрендерена в виртуализированном сайдбаре.
   }
-  return `Чат ${cascadeId.slice(0, 6)}`;
+  return tr(`Чат ${cascadeId.slice(0, 6)}`, `Chat ${cascadeId.slice(0, 6)}`);
 }
 
-// Проверяет, занят ли указанный чат (идёт генерация ответа или ожидание подтверждения).
+// Проверяет, занят ли указанный чат (генерация ответа, ожидание подтверждения или нативная очередь Antigravity).
 function isChatBusy(cascadeId) {
   if (!cascadeId || cascadeId === HOME_CHAT_ID) {
     return false;
@@ -3757,6 +5130,14 @@ function isChatBusy(cascadeId) {
     }
   } catch {
     // Если Redux summaries временно недоступны, проверяем наличие кнопки Stop в активном чате.
+  }
+  if (getNativeQueuedMessages(cascadeId).length > 0) {
+    return true;
+  }
+  const lastNativeSeenAt = Number(lastNativeQueueNonEmptyAt[cascadeId] || 0);
+  if (lastNativeSeenAt > 0 && Date.now() - lastNativeSeenAt < NATIVE_QUEUE_SETTLE_COOLDOWN_MS) {
+    // Короткая пауза после опустошения нативной очереди, пока сервер переводит чат в статус RUNNING.
+    return true;
   }
   if (ctx.state.getActiveConversationId() === cascadeId) {
     const composerBox = findActiveComposerBox(cascadeId);
@@ -4203,7 +5584,7 @@ function findQuotaBannerInfo(composerBox) {
       if (!buttonElement || !buttonElement.isConnected || buttonElement.closest?.('[data-ag-cr-owned="1"]')) {
         continue;
       }
-      const buttonText = String(buttonElement.textContent || '').trim();
+      const buttonText = readNormalizedElementText(buttonElement);
       const ariaLabel = String(buttonElement.getAttribute?.('aria-label') || '').trim();
       if (!REFRESH_BUTTON_LABEL_RE.test(buttonText) && !REFRESH_BUTTON_LABEL_RE.test(ariaLabel)) {
         continue;
@@ -4211,7 +5592,7 @@ function findQuotaBannerInfo(composerBox) {
 
       let ancestor = buttonElement.parentElement;
       for (let depth = 0; depth < QUOTA_BANNER_MAX_ANCESTOR_DEPTH && ancestor && ancestor !== scope.parentElement; depth += 1) {
-        const containerText = String(ancestor.textContent || '');
+        const containerText = readNormalizedElementText(ancestor);
         if (containerText.length > QUOTA_BANNER_MAX_TEXT_LENGTH) {
           break;
         }
@@ -4352,11 +5733,14 @@ async function verifyQuotaBeforeDelivery(item) {
   persistQueue();
   syncQueueBar(true);
 
-  const windowTag = thresholdCheck.blockedWindow === 'weekly' ? '7d' : '5h';
+  const windowTag = formatWindowTag(thresholdCheck.blockedWindow, activeLocale);
   const poolDisplay = extraSendCore.formatPoolDisplayName(item.pool);
   const percentText = Math.round(thresholdCheck.blockedPct);
   showToast(
-    `${poolDisplay} ${windowTag}: ${percentText}% (< ${thresholdCheck.blockedThreshold}%), остаётся в очереди`,
+    tr(
+      `${poolDisplay} ${windowTag}: ${percentText}% (< ${thresholdCheck.blockedThreshold}%), остаётся в очереди`,
+      `${poolDisplay} ${windowTag}: ${percentText}% (< ${thresholdCheck.blockedThreshold}%), staying in queue`
+    ),
     'warn'
   );
   return false;
@@ -4515,9 +5899,11 @@ function readBaseCascadePolicyFromFiber() {
 }
 
 // Собирает минимальный валидный cascadeConfig и customAgentSpec для прямого RPC sendUserCascadeMessage.
-function buildDirectRpcSendConfig(cascadeId) {
+function buildDirectRpcSendConfig(cascadeId, overridePlanModel = 0) {
   const reduxState = ctx.state.getReduxState();
-  const planModel = extraSendCore.resolveModelValueForChat(reduxState, cascadeId);
+  const planModel = Number(overridePlanModel || 0) > 0
+    ? Number(overridePlanModel)
+    : extraSendCore.resolveModelValueForChat(reduxState, cascadeId);
   const basePolicy = readBaseCascadePolicyFromFiber();
 
   const plannerConfig = {
@@ -4563,12 +5949,25 @@ function buildDirectRpcSendConfig(cascadeId) {
 }
 
 // Отправляет сообщение (текст и/или фото/файлы) напрямую в нужный чат через RPC без переключения интерфейса.
-async function deliverQueueItemViaRpc(item, rpcClient, manualForce) {
+async function deliverQueueItemViaRpc(item, rpcClient, manualForce, options = {}) {
   if (!manualForce && item.mode === 'quota-reset') {
     const isQuotaStillReady = await verifyQuotaBeforeDelivery(item);
     if (!isQuotaStillReady) {
       return { status: 'rearmed' };
     }
+  }
+
+  let resolvedPlanModel = 0;
+  if (item.modelOverride || (item.effortOverride && item.effortOverride !== 'keep')) {
+    const selection = item.modelOverride || {
+      modelFamilyKey: 'keep',
+      plannerFamilyKey: '',
+      effortKey: item.effortOverride,
+    };
+    const modelResult = applyChatModelAndEffortSelection(item.cascadeId, selection);
+    resolvedPlanModel = modelResult.isOrchestrator
+      ? (modelResult.orchestratorModelValue || modelResult.modelValue || 0)
+      : (modelResult.modelValue || 0);
   }
 
   const trimmedText = String(item.text || '').trim();
@@ -4581,7 +5980,7 @@ async function deliverQueueItemViaRpc(item, rpcClient, manualForce) {
     return { status: 'fallback' };
   }
 
-  const { cascadeConfig, customAgentSpec } = buildDirectRpcSendConfig(item.cascadeId);
+  const { cascadeConfig, customAgentSpec } = buildDirectRpcSendConfig(item.cascadeId, resolvedPlanModel);
   const requestPayload = {
     cascadeId: item.cascadeId,
     items: itemsPayload,
@@ -4589,6 +5988,9 @@ async function deliverQueueItemViaRpc(item, rpcClient, manualForce) {
     cascadeConfig,
     customAgentSpec,
   };
+  if (Number(options.deliveryStrategy || 0) > 0) {
+    requestPayload.deliveryStrategy = Number(options.deliveryStrategy);
+  }
 
   try {
     let didTimeout = false;
@@ -4600,7 +6002,7 @@ async function deliverQueueItemViaRpc(item, rpcClient, manualForce) {
     ]);
     if (didTimeout) {
       scheduleItemRetry(item, {
-        lastError: 'Таймаут прямой RPC-отправки (повтор)',
+        lastError: tr('Таймаут прямой RPC-отправки (повтор)', 'Direct RPC send timed out (retrying)'),
         maxRetries: MAX_DELIVERY_RETRIES,
       });
       return { status: 'retry' };
@@ -4609,7 +6011,7 @@ async function deliverQueueItemViaRpc(item, rpcClient, manualForce) {
   } catch (error) {
     if (extraSendCore.isQuotaRpcErrorMessage(error)) {
       scheduleItemRetry(item, {
-        waitHint: 'Сервер ещё не разблокировал лимит — повтор…',
+        waitHint: tr('Сервер ещё не разблокировал лимит — повтор…', 'Server has not unlocked the limit yet — retrying…'),
         fixedDelayMs: QUOTA_UNLOCK_RETRY_DELAY_MS,
       });
       return { status: 'quota-blocked' };
@@ -4672,9 +6074,12 @@ function finalizeDeliveredItem(item) {
   syncQueueBar(true);
 
   const previewLabel = formatItemPreviewForNotice(item);
-  const deliveryLabel = item.mode === 'quota-reset'
-    ? 'Лимиты сбросились — отправлено'
-    : 'Запланированное сообщение отправлено';
+  let deliveryLabel = tr('Запланированное сообщение отправлено', 'Scheduled message sent');
+  if (item.mode === 'quota-reset') {
+    deliveryLabel = tr('Лимиты сбросились — отправлено', 'Limits reset — sent');
+  } else if (item.mode === 'queue') {
+    deliveryLabel = tr('Сообщение из очереди отправлено', 'Queued message sent');
+  }
   showToast(`${deliveryLabel}: ${previewLabel}`, 'success', 3600);
   playSoftChime();
   sendDesktopNotice('Extra Send', `${deliveryLabel}: ${previewLabel}`);
@@ -4685,7 +6090,7 @@ async function prepareTargetChatForDelivery(item, manualForce) {
   const previousChatId = getCurrentChatId();
   const isNavigated = await navigateToChat(item.cascadeId);
   if (!isNavigated || !isChatDomMounted(item.cascadeId) || getCurrentChatId() !== item.cascadeId) {
-    scheduleItemRetry(item, { waitHint: 'Открытие целевого чата (повтор)…' });
+    scheduleItemRetry(item, { waitHint: tr('Открытие целевого чата (повтор)…', 'Opening target chat (retrying)…') });
     return null;
   }
   if (previousChatId !== item.cascadeId) {
@@ -4703,15 +6108,15 @@ async function prepareTargetChatForDelivery(item, manualForce) {
   const composerBox = findActiveComposerBox(item.cascadeId);
   const editorElement = findComposerEditor(composerBox);
   if (!composerBox || !editorElement) {
-    scheduleItemRetry(item, { waitHint: 'Ожидание поля ввода чата…' });
+    scheduleItemRetry(item, { waitHint: tr('Ожидание поля ввода чата…', 'Waiting for chat input box…') });
     return null;
   }
 
   const unlockResult = await ensureComposerUnlockedForQuota(item, composerBox);
   if (!unlockResult.unlocked) {
     const unlockHint = unlockResult.hasBanner
-      ? 'Нажимаем Refresh в баннере квоты…'
-      : 'Ждём разблокировки модели в Antigravity…';
+      ? tr('Нажимаем «Обновить» в баннере квоты…', 'Clicking Refresh on quota banner…')
+      : tr('Ждём разблокировки модели в Antigravity…', 'Waiting for model unlock in Antigravity…');
     scheduleItemRetry(item, { waitHint: unlockHint, fixedDelayMs: QUOTA_UNLOCK_RETRY_DELAY_MS });
     return null;
   }
@@ -4741,8 +6146,8 @@ async function handleDisabledSendButtonRetry(item, composerBox, restoreComposerC
     }
   }
   const waitHint = retryBannerInfo
-    ? 'Кнопка заблокирована баннером квоты — нажимаем Refresh…'
-    : 'Кнопка отправки неактивна — ждём разблокировки…';
+    ? tr('Кнопка заблокирована баннером квоты — нажимаем «Обновить»…', 'Send blocked by quota banner — clicking Refresh…')
+    : tr('Кнопка отправки неактивна — ждём разблокировки…', 'Send button is disabled — waiting for unlock…');
   scheduleItemRetry(item, { waitHint, fixedDelayMs: QUOTA_UNLOCK_RETRY_DELAY_MS });
 }
 
@@ -4758,13 +6163,13 @@ async function handleUnconfirmedDeliveryRetry(item, composerBox, restoreComposer
       // Игнорируем ошибку клика, если баннер уже отмонтировался.
     }
     scheduleItemRetry(item, {
-      waitHint: 'Сервер ещё не разблокировал модель — повтор…',
+      waitHint: tr('Сервер ещё не разблокировал модель — повтор…', 'Server has not unlocked the model yet — retrying…'),
       fixedDelayMs: POST_BANNER_RETRY_DELAY_MS,
     });
     return;
   }
   scheduleItemRetry(item, {
-    lastError: 'Отправка не подтверждена (повтор)',
+    lastError: tr('Отправка не подтверждена (повтор)', 'Delivery not confirmed (retrying)'),
     maxRetries: MAX_DELIVERY_RETRIES,
   });
 }
@@ -4800,6 +6205,13 @@ async function deliverQueueItemViaUi(item, manualForce) {
     }
     const { composerBox, editorElement } = preparedChat;
 
+    if (item.modelOverride || (item.effortOverride && item.effortOverride !== 'keep')) {
+      applyChatModelAndEffortSelection(
+        item.cascadeId,
+        item.modelOverride || { modelFamilyKey: 'keep', plannerFamilyKey: '', effortKey: item.effortOverride }
+      );
+    }
+
     const existingDraftSnapshot = captureComposerSnapshot(composerBox, item.cascadeId);
     const shouldPreserveDraft =
       settings.preserveDraftOnSend !== false &&
@@ -4820,7 +6232,10 @@ async function deliverQueueItemViaUi(item, manualForce) {
       hasInsertedQueuedPayload = true;
       await restoreComposerCleanly(composerBox);
       scheduleItemRetry(item, {
-        lastError: 'Не удалось чисто вставить сообщение и вложения в поле ввода',
+        lastError: tr(
+          'Не удалось чисто вставить сообщение и вложения в поле ввода',
+          'Could not cleanly insert message and attachments into input'
+        ),
         maxRetries: MAX_DELIVERY_RETRIES,
       });
       return false;
@@ -4866,7 +6281,7 @@ async function deliverQueueItemViaUi(item, manualForce) {
       // Восстановление поля ввода при неожиданной ошибке не должно маскировать исходный сбой.
     }
     scheduleItemRetry(item, {
-      lastError: String(error?.message || error || 'Ошибка отправки'),
+      lastError: String(error?.message || error || tr('Ошибка отправки', 'Send error')),
       maxRetries: MAX_DELIVERY_RETRIES,
     });
     return false;
@@ -4914,6 +6329,9 @@ function evaluatePendingQueueItems(pendingItems, quotaSnapshot, nowMs) {
 
   for (let itemIndex = 0; itemIndex < pendingItems.length; itemIndex += 1) {
     const item = pendingItems[itemIndex];
+    if (item.mode === 'queue') {
+      continue;
+    }
     if (item.mode === 'timer') {
       const timerEval = extraSendCore.evaluateScheduledItem(item, settings, nowMs);
       if (timerEval.missed) {
@@ -4978,7 +6396,7 @@ async function triggerBackgroundQuotaRefreshIfNeeded(pendingItems, soonestPollMs
     return;
   }
   const isUserTypingNow = lastTypingAt > 0 && nowMs - lastTypingAt < USER_TYPING_POLL_GUARD_MS;
-  if (isUserTypingNow || isRadialMenuOpen || isPopoverOpen) {
+  if (isUserTypingNow || isRadialMenuOpen || isPopoverOpen || isBroadcastModalOpen) {
     return;
   }
 
@@ -5013,7 +6431,7 @@ async function triggerBackgroundQuotaRefreshIfNeeded(pendingItems, soonestPollMs
 
 // Запускает доставку следующего готового сообщения (для прямого RPC не ждёт окончания ввода текста пользователем).
 function dispatchNextReadyItemIfIdle(nowMs) {
-  if (isDispatching || isQueuePaused || isRadialMenuOpen || isPopoverOpen) {
+  if (isDispatching || isQueuePaused || isRadialMenuOpen || isPopoverOpen || isBroadcastModalOpen) {
     return;
   }
 
@@ -5076,12 +6494,502 @@ async function schedulerTick() {
 // 7. Действия постановки в очередь и немедленной отправки по квоте
 // ============================================================================
 
+// Ставит сообщение в очередь Extra Send (режим 'queue') для сохранения строгого порядка с нативной очередью.
+async function enqueueUnifiedQueueMessage(rawText, isFromComposer, capturedSnapshot = null, options = {}) {
+  const cleanText = String(rawText || '').trim();
+  const { attachments, liveMedia } = buildFinalAttachmentsForEnqueue(capturedSnapshot, cleanText);
+  if (!extraSendCore.hasQueueablePayload(cleanText, attachments)) {
+    return false;
+  }
+
+  const nowMs = Date.now();
+  const chatId = String(options.cascadeId || getCurrentChatId() || HOME_CHAT_ID);
+  const itemId = `es-${nowMs}-${Math.random().toString(36).slice(2, 7)}`;
+  const rawEffort = String(options.effortOverride || '').toLowerCase();
+  const effortOverride = ['low', 'medium', 'high', 'xhigh'].includes(rawEffort) ? rawEffort : '';
+
+  const queuedItem = {
+    id: itemId,
+    text: cleanText,
+    attachments,
+    mode: 'queue',
+    status: 'pending',
+    cascadeId: chatId,
+    chatTitle: getChatTitleForId(chatId),
+    createdAt: nowMs,
+    enqueuedAt: nowMs,
+    sendAt: 0,
+    pool: '',
+    baseline: null,
+    effortOverride,
+    resetConfirmedAt: 0,
+    retries: 0,
+    lastError: '',
+    waitHint: '',
+    nextAttemptAt: 0,
+    recoveredFromStorage: false,
+  };
+
+  if (liveMedia.length > 0) {
+    liveMediaByItemId.set(itemId, liveMedia.map(normalizeProtoMediaObject).filter(Boolean));
+  }
+  queueItems.push(queuedItem);
+  isQueueBarExpanded = true;
+  persistQueue();
+  void persistQueuedItemMediaInBackground(itemId);
+  if (isFromComposer) {
+    await clearComposerAll(findActiveComposerBox(chatId), chatId);
+  }
+  syncQueueBar(true);
+
+  if (!options.silent) {
+    showToast(
+      tr(
+        'Добавлено в очередь после сообщений Extra Send',
+        'Queued after pending Extra Send messages'
+      ),
+      'info',
+      2400
+    );
+  }
+  return true;
+}
+
+// Отправляет сообщение в один целевой чат мультирассылки по прямому RPC (сразу или в нативную очередь WHEN_IDLE).
+async function sendDirectBroadcastToChat(
+  rpcClient,
+  targetChatId,
+  cleanText,
+  persistedMedia,
+  modelSelection,
+  deliveryStrategy
+) {
+  let resolvedPlanModel = 0;
+  const hasSelectionOverride =
+    modelSelection &&
+    (modelSelection.modelFamilyKey !== 'keep' || (modelSelection.effortKey && modelSelection.effortKey !== 'keep'));
+  if (hasSelectionOverride) {
+    const modelResult = applyChatModelAndEffortSelection(targetChatId, modelSelection);
+    resolvedPlanModel = modelResult.isOrchestrator
+      ? (modelResult.orchestratorModelValue || modelResult.modelValue || 0)
+      : (modelResult.modelValue || 0);
+  }
+
+  const itemsPayload = cleanText ? [{ chunk: { case: 'text', value: cleanText } }] : [];
+  const mediaPayload = Array.isArray(persistedMedia) ? persistedMedia.map(normalizeProtoMediaObject).filter(Boolean) : [];
+  const { cascadeConfig, customAgentSpec } = buildDirectRpcSendConfig(targetChatId, resolvedPlanModel);
+  const requestPayload = {
+    cascadeId: targetChatId,
+    items: itemsPayload,
+    media: mediaPayload,
+    cascadeConfig,
+    customAgentSpec,
+  };
+  if (deliveryStrategy > 0) {
+    requestPayload.deliveryStrategy = deliveryStrategy;
+  }
+
+  try {
+    let didTimeout = false;
+    await Promise.race([
+      rpcClient.sendUserCascadeMessage(requestPayload),
+      sleep(RPC_SEND_TIMEOUT_MS).then(() => {
+        didTimeout = true;
+      }),
+    ]);
+    if (didTimeout) {
+      return { status: 'timeout' };
+    }
+    lastSentByChat[targetChatId] = Date.now();
+    return { status: 'sent' };
+  } catch (error) {
+    if (extraSendCore.isQuotaRpcErrorMessage(error)) {
+      return { status: 'quota-blocked', error };
+    }
+    return { status: 'error', error };
+  }
+}
+
+// Добавляет один элемент мультирассылки в очередь Extra Send для указанного чата ('timer', 'quota-reset' или 'queue').
+function enqueueBroadcastItemForChat({
+  targetChatId,
+  cleanText,
+  serializedAttachments,
+  persistedMedia,
+  mode,
+  sendAtMs,
+  effortOverride,
+  modelOverride,
+  quotaSnapshot,
+}) {
+  const nowMs = Date.now();
+  const itemId = `es-${nowMs}-${Math.random().toString(36).slice(2, 7)}`;
+  const pool = mode === 'quota-reset' ? resolveCurrentChatPool(targetChatId) : '';
+  const baseline = mode === 'quota-reset'
+    ? extraSendCore.buildQuotaBaseline(quotaSnapshot, pool, settings)
+    : null;
+
+  const queuedItem = {
+    id: itemId,
+    text: cleanText,
+    attachments: serializedAttachments,
+    mode,
+    status: 'pending',
+    cascadeId: targetChatId,
+    chatTitle: getChatTitleForId(targetChatId),
+    createdAt: nowMs,
+    enqueuedAt: nowMs,
+    sendAt: mode === 'timer' ? sendAtMs : 0,
+    pool,
+    baseline,
+    effortOverride,
+    modelOverride: modelOverride || null,
+    resetConfirmedAt: 0,
+    retries: 0,
+    lastError: '',
+    waitHint: '',
+    nextAttemptAt: 0,
+    recoveredFromStorage: false,
+  };
+  if (Array.isArray(persistedMedia) && persistedMedia.length > 0) {
+    liveMediaByItemId.set(itemId, persistedMedia.map(normalizeProtoMediaObject).filter(Boolean));
+  }
+  queueItems.push(queuedItem);
+}
+
+// Собирает полный пакет вложений мультирассылки (фото/файлы, комментарии, контекст, упоминания) перед отправкой.
+async function prepareBroadcastAttachmentsPayload(rpcClient, cleanText, stateSnapshot) {
+  const rawMedia = Array.isArray(stateSnapshot.liveMedia) ? stateSnapshot.liveMedia : [];
+  const persistedMedia = rawMedia.length > 0
+    ? await ensureMediaPersistedViaRpc(rpcClient, rawMedia)
+    : [];
+  const isTextUnchanged = normalizeComparableText(cleanText) === normalizeComparableText(stateSnapshot.originalText);
+  const lexicalStateJson = isTextUnchanged ? (stateSnapshot.lexicalStateJson || null) : null;
+  const serializedAttachments = sanitizeAttachmentsBundle({
+    lexicalStateJson,
+    media: persistedMedia.map(serializeMediaAttachment).filter(Boolean),
+    reviewComments: stateSnapshot.reviewComments || null,
+    attachedContext: stateSnapshot.attachedContext || null,
+  });
+  const requiresRichUiComposer = Boolean(
+    serializedAttachments?.lexicalStateJson ||
+    serializedAttachments?.reviewComments ||
+    serializedAttachments?.attachedContext
+  );
+  return { persistedMedia, serializedAttachments, requiresRichUiComposer };
+}
+
+// Формирует краткий итоговый тост по результатам мультирассылки.
+function formatBroadcastSummaryToast(totalCount, stats) {
+  const parts = [];
+  if (stats.sent > 0) {
+    parts.push(tr(`отправлено: ${stats.sent}`, `sent: ${stats.sent}`));
+  }
+  if (stats.nativeQueued > 0) {
+    parts.push(tr(`в очереди Antigravity: ${stats.nativeQueued}`, `Antigravity queue: ${stats.nativeQueued}`));
+  }
+  if (stats.extraQueued > 0) {
+    parts.push(tr(`в очереди Extra Send: ${stats.extraQueued}`, `Extra Send queue: ${stats.extraQueued}`));
+  }
+  if (stats.quotaQueued > 0) {
+    parts.push(tr(`ждут лимитов: ${stats.quotaQueued}`, `waiting for limits: ${stats.quotaQueued}`));
+  }
+  if (stats.timerQueued > 0) {
+    parts.push(tr(`запланировано: ${stats.timerQueued}`, `scheduled: ${stats.timerQueued}`));
+  }
+  if (stats.failed > 0) {
+    parts.push(tr(`ошибок: ${stats.failed}`, `failed: ${stats.failed}`));
+  }
+  const details = parts.join(' · ');
+  return tr(
+    `Рассылка (${totalCount}): ${details}`,
+    `Broadcast (${totalCount}): ${details}`
+  );
+}
+
+// Проверяет, есть ли в окне мультирассылки текст или хотя бы одно вложение (фото, файл, комментарий, контекст).
+function hasBroadcastPayload() {
+  if (String(broadcastDraftText || '').trim().length > 0) {
+    return true;
+  }
+  if (broadcastLiveMedia.length > 0) {
+    return true;
+  }
+  const summary = extraSendCore.summarizeComposerAttachments({
+    media: [],
+    reviewComments: broadcastReviewComments,
+    attachedContext: broadcastAttachedContext,
+    lexicalStateJson: broadcastLexicalStateJson,
+  }, activeLocale);
+  return summary.totalCount > 0;
+}
+
+// Выполняет мультирассылку в выбранные чаты (текст + все вложения + нативная модель/усилие + объединённая очередь).
+async function executeBroadcastSend() {
+  if (isBroadcastSending || isDisposed) {
+    return;
+  }
+  const targetChatIds = Array.from(broadcastSelectedIds).filter((id) => id && id !== HOME_CHAT_ID);
+  if (targetChatIds.length === 0) {
+    showToast(tr('Выберите хотя бы один чат для рассылки', 'Select at least one chat to send to'), 'warn', 2400);
+    return;
+  }
+  if (!hasBroadcastPayload()) {
+    showToast(tr('Введите текст или прикрепите вложение', 'Enter text or attach a file'), 'warn', 2200);
+    return;
+  }
+
+  let sendAtMs = 0;
+  if (broadcastDeliveryMode === 'timer') {
+    const timerPreview = buildBroadcastTimerPreviewState(Date.now());
+    if (timerPreview.targetMs <= 0) {
+      showToast(tr('Укажите корректное время отправки', 'Specify a valid send time'), 'warn', 2400);
+      return;
+    }
+    sendAtMs = Math.max(Date.now() + MIN_ENQUEUE_TARGET_OFFSET_MS, timerPreview.targetMs);
+  }
+
+  isBroadcastSending = true;
+  const cleanText = String(broadcastDraftText || '').trim();
+  const chosenModelFamily = broadcastModelFamily || 'keep';
+  const chosenPlannerFamily = broadcastPlannerFamily || '';
+  const chosenEffort = broadcastEffort || 'keep';
+  const chosenMode = broadcastDeliveryMode;
+  const shouldClearComposer = Boolean(wasBroadcastDraftFromComposer && broadcastClearComposer);
+  const sourceChatId = getCurrentChatId();
+
+  const stateSnapshot = {
+    liveMedia: broadcastLiveMedia.slice(),
+    reviewComments: broadcastReviewComments,
+    attachedContext: broadcastAttachedContext,
+    lexicalStateJson: broadcastLexicalStateJson,
+    originalText: broadcastOriginalText,
+  };
+  const modelSelection = {
+    modelFamilyKey: chosenModelFamily,
+    plannerFamilyKey: chosenPlannerFamily,
+    effortKey: chosenEffort,
+  };
+  const hasModelOverride = chosenModelFamily !== 'keep' || chosenEffort !== 'keep';
+  const modelOverrideObj = hasModelOverride
+    ? {
+      modelFamilyKey: chosenModelFamily,
+      plannerFamilyKey: chosenPlannerFamily,
+      effortKey: chosenEffort,
+      label: buildSelectedModelSummaryLabel(),
+    }
+    : null;
+
+  lastBroadcastPrefs = sanitizeBroadcastPrefs({
+    chatIds: targetChatIds,
+    modelFamily: chosenModelFamily,
+    plannerFamily: chosenPlannerFamily,
+    effort: chosenEffort,
+    deliveryMode: chosenMode,
+  });
+  persistQueue();
+  closeBroadcastModal(true);
+
+  if (shouldClearComposer) {
+    await clearComposerAll(findActiveComposerBox(sourceChatId), sourceChatId);
+  }
+
+  const rpcClient = findAntigravityRpcClient();
+  const canUseRpc = Boolean(rpcClient && typeof rpcClient.sendUserCascadeMessage === 'function');
+  const {
+    persistedMedia,
+    serializedAttachments,
+    requiresRichUiComposer,
+  } = await prepareBroadcastAttachmentsPayload(rpcClient, cleanText, stateSnapshot);
+
+  let quotaSnapshot = readLiveQuotaSnapshot();
+  if (chosenMode === 'quota-reset') {
+    const isStale =
+      !quotaSnapshot.updatedAt ||
+      quotaSnapshot.isFallback ||
+      Date.now() - quotaSnapshot.updatedAt > QUOTA_ACTION_FRESH_MAX_AGE_MS;
+    if (isStale) {
+      await refreshQuotaFromServerQuietly(false, true);
+      quotaSnapshot = readLiveQuotaSnapshot();
+    }
+  }
+
+  const nativeQueueOn = isNativeQueueEnabled();
+  const unifyQueue = settings.unifyNativeQueue !== false;
+  const effortOverride = chosenEffort === 'keep' ? '' : chosenEffort;
+  const stats = { sent: 0, nativeQueued: 0, extraQueued: 0, quotaQueued: 0, timerQueued: 0, failed: 0 };
+
+  try {
+    for (let i = 0; i < targetChatIds.length; i += 1) {
+      const targetChatId = targetChatIds[i];
+
+      if (chosenMode === 'timer') {
+        if (hasModelOverride) {
+          applyChatModelAndEffortSelection(targetChatId, modelSelection);
+        }
+        enqueueBroadcastItemForChat({
+          targetChatId,
+          cleanText,
+          serializedAttachments,
+          persistedMedia,
+          mode: 'timer',
+          sendAtMs,
+          effortOverride,
+          modelOverride: modelOverrideObj,
+          quotaSnapshot,
+        });
+        stats.timerQueued += 1;
+        continue;
+      }
+
+      if (chosenMode === 'quota-reset') {
+        if (hasModelOverride) {
+          applyChatModelAndEffortSelection(targetChatId, modelSelection);
+        }
+        const pool = resolveCurrentChatPool(targetChatId);
+        const isUserStatusBlocked = extraSendCore.getUserStatusModelQuota(
+          ctx.state.getReduxState(),
+          targetChatId,
+          pool
+        ).blocked;
+        const hasExistingQuotaQueue = queueItems.some(
+          (item) => item.cascadeId === targetChatId && item.mode === 'quota-reset' && item.status === 'pending'
+        );
+        const decision = extraSendCore.shouldSendImmediatelyByQuota(quotaSnapshot, pool, settings, {
+          userStatusBlocked: isUserStatusBlocked,
+          hasBanner: false,
+          hasNoQuotaOrCredits: false,
+          hasExistingChatQuotaQueue: hasExistingQuotaQueue,
+        });
+
+        if (!decision.immediate) {
+          enqueueBroadcastItemForChat({
+            targetChatId,
+            cleanText,
+            serializedAttachments,
+            persistedMedia,
+            mode: 'quota-reset',
+            sendAtMs: 0,
+            effortOverride,
+            modelOverride: modelOverrideObj,
+            quotaSnapshot,
+          });
+          nextQuotaPollAt = 0;
+          stats.quotaQueued += 1;
+          continue;
+        }
+      }
+
+      // Если есть комментарии, attachedContext или @упоминания Lexical — доставляем через нативный UI-конвейер очереди,
+      // чтобы гарантированно сохранить каждое вложение.
+      const nativeQueuedCount = getNativeQueuedMessages(targetChatId).length;
+      const chatBusyNow = isChatBusy(targetChatId);
+      const sendAction = extraSendCore.resolveUnifiedSendAction({
+        hasExtraSendQueue: hasPendingExtraSendItems(targetChatId),
+        isChatBusy: chatBusyNow,
+        hasNativeQueueItems: nativeQueuedCount > 0,
+        isNativeQueueEnabled: nativeQueueOn,
+        unifyNativeQueue: unifyQueue,
+      });
+
+      if (requiresRichUiComposer || sendAction === 'enqueue-extra-send' || !canUseRpc) {
+        if (hasModelOverride) {
+          applyChatModelAndEffortSelection(targetChatId, modelSelection);
+        }
+        enqueueBroadcastItemForChat({
+          targetChatId,
+          cleanText,
+          serializedAttachments,
+          persistedMedia,
+          mode: 'queue',
+          sendAtMs: 0,
+          effortOverride,
+          modelOverride: modelOverrideObj,
+          quotaSnapshot,
+        });
+        stats.extraQueued += 1;
+        continue;
+      }
+
+      let deliveryStrategy = 0;
+      if (sendAction === 'send-native-queue') {
+        deliveryStrategy = NATIVE_DELIVERY_WHEN_IDLE;
+      } else if (chatBusyNow || nativeQueuedCount > 0) {
+        deliveryStrategy = NATIVE_DELIVERY_NEXT_INVOCATION;
+      }
+
+      const rpcOutcome = await sendDirectBroadcastToChat(
+        rpcClient,
+        targetChatId,
+        cleanText,
+        persistedMedia,
+        modelSelection,
+        deliveryStrategy
+      );
+      if (rpcOutcome.status === 'sent') {
+        if (sendAction === 'send-native-queue') {
+          stats.nativeQueued += 1;
+        } else {
+          stats.sent += 1;
+        }
+      } else if (rpcOutcome.status === 'quota-blocked') {
+        enqueueBroadcastItemForChat({
+          targetChatId,
+          cleanText,
+          serializedAttachments,
+          persistedMedia,
+          mode: 'quota-reset',
+          sendAtMs: 0,
+          effortOverride,
+          modelOverride: modelOverrideObj,
+          quotaSnapshot,
+        });
+        nextQuotaPollAt = 0;
+        stats.quotaQueued += 1;
+      } else {
+        enqueueBroadcastItemForChat({
+          targetChatId,
+          cleanText,
+          serializedAttachments,
+          persistedMedia,
+          mode: 'queue',
+          sendAtMs: 0,
+          effortOverride,
+          modelOverride: modelOverrideObj,
+          quotaSnapshot,
+        });
+        stats.extraQueued += 1;
+      }
+
+      if (i < targetChatIds.length - 1) {
+        await sleep(BROADCAST_RPC_STAGGER_MS);
+      }
+    }
+  } finally {
+    isBroadcastSending = false;
+    persistQueue();
+    syncQueueBar(true);
+    if (stats.extraQueued > 0) {
+      ctx.setTimeout(() => {
+        if (!isDisposed && !isQueuePaused) {
+          void schedulerTick();
+        }
+      }, FAST_BATCH_CHAIN_DELAY_MS);
+    }
+    const toastTone = stats.failed > 0 ? 'warn' : 'success';
+    showToast(formatBroadcastSummaryToast(targetChatIds.length, stats), toastTone, 3800);
+    if (stats.sent > 0 || stats.nativeQueued > 0) {
+      playSoftChime();
+    }
+  }
+}
+
 // Ставит сообщение (с текстом и/или вложениями) в очередь текущего чата на отправку по таймеру или к точному времени.
 async function enqueueTimerMessage(rawText, targetTimestampMs, isFromComposer, capturedSnapshot = null) {
   const cleanText = String(rawText || '').trim();
   const { attachments, liveMedia } = buildFinalAttachmentsForEnqueue(capturedSnapshot, cleanText);
   if (!extraSendCore.hasQueueablePayload(cleanText, attachments)) {
-    showToast('Введите текст или прикрепите вложение', 'warn', 2200);
+    showToast(tr('Введите текст или прикрепите вложение', 'Enter text or attach a file'), 'warn', 2200);
     return false;
   }
 
@@ -5124,11 +7032,18 @@ async function enqueueTimerMessage(rawText, targetTimestampMs, isFromComposer, c
   }
   syncQueueBar(true);
 
-  const clockText = extraSendCore.formatClockLabel(safeTargetMs, nowMs);
-  const countdownText = extraSendCore.formatCountdown(safeTargetMs - nowMs);
-  const summary = extraSendCore.summarizeComposerAttachments(attachments);
+  const clockText = extraSendCore.formatClockLabel(safeTargetMs, nowMs, activeLocale);
+  const countdownText = extraSendCore.formatCountdown(safeTargetMs - nowMs, activeLocale);
+  const summary = extraSendCore.summarizeComposerAttachments(attachments, activeLocale);
   const attachmentSuffix = summary.shortLabel ? ` · ${summary.shortLabel}` : '';
-  showToast(`Запланировано на ${clockText} (через ${countdownText})${attachmentSuffix}`, 'info', 2800);
+  showToast(
+    tr(
+      `Запланировано на ${clockText} (через ${countdownText})${attachmentSuffix}`,
+      `Scheduled for ${clockText} (in ${countdownText})${attachmentSuffix}`
+    ),
+    'info',
+    2800
+  );
   return true;
 }
 
@@ -5145,10 +7060,12 @@ async function sendMessageImmediatelyFromQuotaAction(
   closeRadialMenu(true);
   closePopover(true);
 
-  let okSummary = `7d ${Math.round(decision.pct7d ?? 100)}%`;
+  const fiveHourTag = formatWindowTag('5h', activeLocale);
+  const weeklyTag = formatWindowTag('weekly', activeLocale);
+  let okSummary = `${weeklyTag} ${Math.round(decision.pct7d ?? 100)}%`;
   if (decision.pct5h !== null) {
-    const weeklyPart = decision.pct7d !== null ? `, 7d ${Math.round(decision.pct7d)}%` : '';
-    okSummary = `5h ${Math.round(decision.pct5h)}%${weeklyPart}`;
+    const weeklyPart = decision.pct7d !== null ? `, ${weeklyTag} ${Math.round(decision.pct7d)}%` : '';
+    okSummary = `${fiveHourTag} ${Math.round(decision.pct5h)}%${weeklyPart}`;
   }
 
   const editorElement = findComposerEditor(composerBox);
@@ -5157,7 +7074,14 @@ async function sendMessageImmediatelyFromQuotaAction(
     const sendButton = findSendButton(composerBox);
     if (sendButton && !sendButton.disabled && sendButton.getAttribute('aria-disabled') !== 'true') {
       clickSendButtonProgrammatically(sendButton);
-      showToast(`Лимиты в норме (${okSummary}) — отправлено сразу`, 'success', 2600);
+      showToast(
+        tr(
+          `Лимиты в норме (${okSummary}) — отправлено сразу`,
+          `Limits OK (${okSummary}) — sent immediately`
+        ),
+        'success',
+        2600
+      );
       return true;
     }
   }
@@ -5243,16 +7167,25 @@ async function enqueueQuotaWaitMessage(
   }
   syncQueueBar(true);
 
-  const windowTag = decision.blockedWindow === 'weekly' ? '7d' : '5h';
+  const windowTag = formatWindowTag(decision.blockedWindow, activeLocale);
   const currentPercentRounded = Math.round(decision.blockedPct);
   const thresholdRounded = decision.blockedThreshold;
-  const summary = extraSendCore.summarizeComposerAttachments(attachments);
+  const summary = extraSendCore.summarizeComposerAttachments(attachments, activeLocale);
   const attachmentSuffix = summary.shortLabel ? ` (${summary.shortLabel})` : '';
-  let toastMessage = `${windowTag} лимит ${currentPercentRounded}% (< ${thresholdRounded}%) — ждёт сброса до ≥ ${thresholdRounded}%${attachmentSuffix}`;
+  let toastMessage = tr(
+    `${windowTag} лимит ${currentPercentRounded}% (< ${thresholdRounded}%) — ждёт сброса до ≥ ${thresholdRounded}%${attachmentSuffix}`,
+    `${windowTag} limit ${currentPercentRounded}% (< ${thresholdRounded}%) — waiting for reset to ≥ ${thresholdRounded}%${attachmentSuffix}`
+  );
   if (hasExistingChatQuotaQueue) {
-    toastMessage = `Добавлено в очередь этого чата до сброса лимитов${attachmentSuffix}`;
+    toastMessage = tr(
+      `Добавлено в очередь этого чата до сброса лимитов${attachmentSuffix}`,
+      `Added to this chat's queue until limits reset${attachmentSuffix}`
+    );
   } else if (decision.reason === 'composer-locked' && currentPercentRounded >= thresholdRounded) {
-    toastMessage = `Лимиты исчерпаны — сообщение поставлено в очередь до появления лимитов${attachmentSuffix}`;
+    toastMessage = tr(
+      `Лимиты исчерпаны — сообщение поставлено в очередь до появления лимитов${attachmentSuffix}`,
+      `Limits reached — queued until limits become available${attachmentSuffix}`
+    );
   }
   showToast(toastMessage, 'info', 3000);
   return true;
@@ -5326,7 +7259,7 @@ async function handleQuotaNodeAction(rawText, isFromComposer, capturedSnapshot =
 }
 
 // ============================================================================
-// 8. UI: радиальное меню с двумя узлами и подавление нативных тултипов
+// 8. UI: радиальное меню с тремя узлами и подавление нативных тултипов
 // ============================================================================
 
 // Включает или выключает CSS-подавление нативных тултипов Antigravity на время открытого радиального меню.
@@ -5369,28 +7302,26 @@ function dismissNativeTooltips(targetButton) {
   }
 }
 
-// Подсвечивает активный спутник, его подпись и соединительную линию SVG в радиальном меню.
+// Подсвечивает активный спутник, его подпись и соединительную линию SVG в 3-узловом радиальном меню.
 function updateRadialHighlight(nodeKey) {
   radialHoveredNode = nodeKey || '';
   if (!radialMenuElement) {
     return;
   }
-  const timerLine = radialMenuElement.querySelector('[data-es-rline="timer"]');
-  const quotaLine = radialMenuElement.querySelector('[data-es-rline="quota"]');
-  const timerButton = radialMenuElement.querySelector('[data-es-rnode="timer"]');
-  const quotaButton = radialMenuElement.querySelector('[data-es-rnode="quota"]');
-  const timerLabel = radialMenuElement.querySelector('[data-es-rlabel="timer"]');
-  const quotaLabel = radialMenuElement.querySelector('[data-es-rlabel="quota"]');
+  const nodeKeys = ['timer', 'broadcast', 'quota'];
+  for (let i = 0; i < nodeKeys.length; i += 1) {
+    const key = nodeKeys[i];
+    const isActive = radialHoveredNode === key;
+    const isDim = Boolean(radialHoveredNode) && !isActive;
+    const lineEl = radialMenuElement.querySelector(`[data-es-rline="${key}"]`);
+    const buttonEl = radialMenuElement.querySelector(`[data-es-rnode="${key}"]`);
+    const labelEl = radialMenuElement.querySelector(`[data-es-rlabel="${key}"]`);
 
-  timerLine?.classList.toggle('is-active', radialHoveredNode === 'timer');
-  timerLine?.classList.toggle('is-dim', radialHoveredNode === 'quota');
-  quotaLine?.classList.toggle('is-active', radialHoveredNode === 'quota');
-  quotaLine?.classList.toggle('is-dim', radialHoveredNode === 'timer');
-
-  timerButton?.classList.toggle('is-active', radialHoveredNode === 'timer');
-  quotaButton?.classList.toggle('is-active', radialHoveredNode === 'quota');
-  timerLabel?.classList.toggle('is-active', radialHoveredNode === 'timer');
-  quotaLabel?.classList.toggle('is-active', radialHoveredNode === 'quota');
+    lineEl?.classList.toggle('is-active', isActive);
+    lineEl?.classList.toggle('is-dim', isDim);
+    buttonEl?.classList.toggle('is-active', isActive);
+    labelEl?.classList.toggle('is-active', isActive);
+  }
 }
 
 // Закрывает радиальное меню (мгновенно или с плавным исчезновением) и возвращает нативные тултипы.
@@ -5429,7 +7360,7 @@ function closeRadialMenu(isImmediate = false) {
   }, RADIAL_CLOSE_ANIMATION_MS);
 }
 
-// Выполняет действие выбранного узла радиального меню ('timer' или 'quota').
+// Выполняет действие выбранного узла радиального меню ('timer', 'broadcast' или 'quota').
 function activateRadialNode(nodeKey) {
   const anchorButton = radialAnchorButton || findPrimaryActionButton();
   const draftText = radialDraftText;
@@ -5439,6 +7370,8 @@ function activateRadialNode(nodeKey) {
 
   if (nodeKey === 'timer') {
     openCompactPopover('timer', anchorButton, draftText, isFromComposer, capturedSnapshot);
+  } else if (nodeKey === 'broadcast') {
+    openBroadcastModal(draftText, isFromComposer, capturedSnapshot);
   } else if (nodeKey === 'quota') {
     void handleQuotaNodeAction(draftText, isFromComposer, capturedSnapshot);
   }
@@ -5475,31 +7408,48 @@ function ensureRadialContainerElement() {
   return radialMenuElement;
 }
 
-// Формирует HTML-разметку радиального меню: якорное кольцо, 2 SVG-линии и 2 круга-спутника с подписями.
+// Формирует HTML-разметку 3-узлового радиального меню: якорное кольцо, 3 линии SVG и 3 спутника.
 function buildRadialMenuMarkup(layout) {
   const timerLine = layout.timer.line;
+  const broadcastLine = layout.broadcast.line;
   const quotaLine = layout.quota.line;
   const timerLabelTop = layout.timer.y - RADIAL_LABEL_VERTICAL_OFFSET_PX;
+  const broadcastLabelTop = layout.broadcast.y - RADIAL_LABEL_VERTICAL_OFFSET_PX;
   const quotaLabelTop = layout.quota.y - RADIAL_LABEL_VERTICAL_OFFSET_PX;
+
+  const timerShortLabel = tr('Через время', 'Send later');
+  const timerAriaLabel = tr('Отправить через время', 'Send after a delay');
+  const broadcastShortLabel = tr('В чаты', 'Multi-chat');
+  const broadcastAriaLabel = tr('Отправить в несколько чатов', 'Send to multiple chats');
+  const quotaShortLabel = tr('При лимитах', 'On limits');
+  const quotaAriaLabel = tr('Отправить при лимитах', 'Send when limits reset');
 
   return `
     <svg class="ag-cr-es-radial-svg" aria-hidden="true">
       <circle class="ag-cr-es-radial-anchor" cx="${layout.cx}" cy="${layout.cy}" r="${layout.anchorR}"/>
       <line class="ag-cr-es-radial-line" data-es-rline="timer" x1="${timerLine.x1}" y1="${timerLine.y1}" x2="${timerLine.x2}" y2="${timerLine.y2}" stroke-dasharray="${timerLine.len}" stroke-dashoffset="${timerLine.len}"/>
+      <line class="ag-cr-es-radial-line is-broadcast" data-es-rline="broadcast" x1="${broadcastLine.x1}" y1="${broadcastLine.y1}" x2="${broadcastLine.x2}" y2="${broadcastLine.y2}" stroke-dasharray="${broadcastLine.len}" stroke-dashoffset="${broadcastLine.len}"/>
       <line class="ag-cr-es-radial-line is-quota" data-es-rline="quota" x1="${quotaLine.x1}" y1="${quotaLine.y1}" x2="${quotaLine.x2}" y2="${quotaLine.y2}" stroke-dasharray="${quotaLine.len}" stroke-dashoffset="${quotaLine.len}"/>
       <circle class="ag-cr-es-radial-dot" cx="${timerLine.x1}" cy="${timerLine.y1}" r="2.6"/>
+      <circle class="ag-cr-es-radial-dot is-broadcast" cx="${broadcastLine.x1}" cy="${broadcastLine.y1}" r="2.6"/>
       <circle class="ag-cr-es-radial-dot is-quota" cx="${quotaLine.x1}" cy="${quotaLine.y1}" r="2.6"/>
     </svg>
-    <div class="ag-cr-es-radial-label" data-es-rlabel="timer" style="left:${layout.timer.x}px;top:${timerLabelTop}px;">
-      <span>Через время</span>
+    <div class="ag-cr-es-radial-label is-timer" data-es-rlabel="timer" style="left:${layout.timer.x}px;top:${timerLabelTop}px;">
+      <span>${escapeHtml(timerShortLabel)}</span>
     </div>
-    <button type="button" class="ag-cr-es-radial-node" data-es-rnode="timer" aria-label="Отправить через время" style="left:${layout.timer.x}px;top:${layout.timer.y}px;--ag-cr-es-from-x:${layout.timer.fromX}px;--ag-cr-es-from-y:${layout.timer.fromY}px;">
+    <button type="button" class="ag-cr-es-radial-node" data-es-rnode="timer" aria-label="${escapeHtml(timerAriaLabel)}" style="left:${layout.timer.x}px;top:${layout.timer.y}px;--ag-cr-es-from-x:${layout.timer.fromX}px;--ag-cr-es-from-y:${layout.timer.fromY}px;">
       ${ICON_CLOCK}
     </button>
-    <div class="ag-cr-es-radial-label is-quota" data-es-rlabel="quota" style="left:${layout.quota.x}px;top:${quotaLabelTop}px;">
-      <span>При лимитах</span>
+    <div class="ag-cr-es-radial-label is-broadcast" data-es-rlabel="broadcast" style="left:${layout.broadcast.x}px;top:${broadcastLabelTop}px;">
+      <span>${escapeHtml(broadcastShortLabel)}</span>
     </div>
-    <button type="button" class="ag-cr-es-radial-node is-quota" data-es-rnode="quota" aria-label="Отправить при лимитах" style="left:${layout.quota.x}px;top:${layout.quota.y}px;--ag-cr-es-from-x:${layout.quota.fromX}px;--ag-cr-es-from-y:${layout.quota.fromY}px;">
+    <button type="button" class="ag-cr-es-radial-node is-broadcast" data-es-rnode="broadcast" aria-label="${escapeHtml(broadcastAriaLabel)}" style="left:${layout.broadcast.x}px;top:${layout.broadcast.y}px;--ag-cr-es-from-x:${layout.broadcast.fromX}px;--ag-cr-es-from-y:${layout.broadcast.fromY}px;">
+      ${ICON_BROADCAST}
+    </button>
+    <div class="ag-cr-es-radial-label is-quota" data-es-rlabel="quota" style="left:${layout.quota.x}px;top:${quotaLabelTop}px;">
+      <span>${escapeHtml(quotaShortLabel)}</span>
+    </div>
+    <button type="button" class="ag-cr-es-radial-node is-quota" data-es-rnode="quota" aria-label="${escapeHtml(quotaAriaLabel)}" style="left:${layout.quota.x}px;top:${layout.quota.y}px;--ag-cr-es-from-x:${layout.quota.fromX}px;--ag-cr-es-from-y:${layout.quota.fromY}px;">
       ${ICON_BOLT}
     </button>
   `;
@@ -5511,6 +7461,7 @@ function openRadialMenu(anchorButton) {
     return;
   }
   closePopover(true);
+  closeBroadcastModal(true);
   const targetButton = anchorButton && anchorButton.isConnected ? anchorButton : findPrimaryActionButton();
   if (!targetButton) {
     return;
@@ -5636,16 +7587,26 @@ function buildTimerPreviewState(nowMs) {
   if (popoverTimerTab === 'relative') {
     const delayMs = getPopoverRelativeDelayMs();
     const targetMs = delayMs >= MIN_RELATIVE_DELAY_MS ? nowMs + delayMs : 0;
+    const clockFormatted = targetMs > 0 ? escapeHtml(extraSendCore.formatClockLabel(targetMs, nowMs, activeLocale)) : '';
+    const countdownFormatted = targetMs > 0 ? escapeHtml(extraSendCore.formatCountdown(delayMs, activeLocale)) : '';
     const html = targetMs > 0
-      ? `Отправка в <strong>${escapeHtml(extraSendCore.formatClockLabel(targetMs, nowMs))}</strong> (через ${escapeHtml(extraSendCore.formatCountdown(delayMs))})`
-      : 'Укажите время не меньше 5 секунд';
+      ? tr(
+        `Отправка в <strong>${clockFormatted}</strong> (через ${countdownFormatted})`,
+        `Send at <strong>${clockFormatted}</strong> (in ${countdownFormatted})`
+      )
+      : tr('Укажите время не меньше 5 секунд', 'Enter at least 5 seconds');
     return { targetMs, html };
   }
 
   const targetMs = extraSendCore.parseClockTimeToTargetMs(popoverClockValue, nowMs);
+  const clockFormatted = targetMs > 0 ? escapeHtml(extraSendCore.formatClockLabel(targetMs, nowMs, activeLocale)) : '';
+  const countdownFormatted = targetMs > 0 ? escapeHtml(extraSendCore.formatCountdown(targetMs - nowMs, activeLocale)) : '';
   const html = targetMs > 0
-    ? `Отправка: <strong>${escapeHtml(extraSendCore.formatClockLabel(targetMs, nowMs))}</strong> (через ${escapeHtml(extraSendCore.formatCountdown(targetMs - nowMs))})`
-    : 'Укажите корректное время ЧЧ:ММ';
+    ? tr(
+      `Отправка: <strong>${clockFormatted}</strong> (через ${countdownFormatted})`,
+      `Send: <strong>${clockFormatted}</strong> (in ${countdownFormatted})`
+    )
+    : tr('Укажите корректное время ЧЧ:ММ', 'Enter a valid HH:MM time');
   return { targetMs, html };
 }
 
@@ -5653,25 +7614,33 @@ function buildTimerPreviewState(nowMs) {
 function buildQuotaDraftPopoverBodyHtml() {
   const pool = resolveCurrentChatPool();
   const thresholdCheck = extraSendCore.evaluatePoolThresholds(readLiveQuotaSnapshot(), pool, settings);
-  const fiveHourText = thresholdCheck.pct5h !== null ? `5h: ${Math.round(thresholdCheck.pct5h)}%` : '';
-  const weeklyText = thresholdCheck.pct7d !== null ? `7d: ${Math.round(thresholdCheck.pct7d)}%` : '';
+  const fiveHourTag = formatWindowTag('5h', activeLocale);
+  const weeklyTag = formatWindowTag('weekly', activeLocale);
+  const fiveHourText = thresholdCheck.pct5h !== null ? `${fiveHourTag}: ${Math.round(thresholdCheck.pct5h)}%` : '';
+  const weeklyText = thresholdCheck.pct7d !== null ? `${weeklyTag}: ${Math.round(thresholdCheck.pct7d)}%` : '';
   const currentQuotaText = [fiveHourText, weeklyText].filter(Boolean).join(', ') || '…';
   const poolDisplayName = extraSendCore.formatPoolDisplayName(pool);
+  const hintHtml = tr(
+    `Модель чата: <strong>${escapeHtml(poolDisplayName)}</strong> (${escapeHtml(currentQuotaText)}).<br/>` +
+      `Пороги: ${fiveHourTag} ≥ <strong>${thresholdCheck.t5h}%</strong>, ${weeklyTag} ≥ <strong>${thresholdCheck.t7d}%</strong>. Ниже — ждёт сброса, выше — отправит сразу.`,
+    `Chat model: <strong>${escapeHtml(poolDisplayName)}</strong> (${escapeHtml(currentQuotaText)}).<br/>` +
+      `Thresholds: ${fiveHourTag} ≥ <strong>${thresholdCheck.t5h}%</strong>, ${weeklyTag} ≥ <strong>${thresholdCheck.t7d}%</strong>. Below — waits for reset; above — sends now.`
+  );
+  const confirmButtonLabel = tr('Отправить / В очередь', 'Send / Queue');
 
   return `
     <div class="ag-cr-es-hint-box">
-      Модель чата: <strong>${escapeHtml(poolDisplayName)}</strong> (${escapeHtml(currentQuotaText)}).<br/>
-      Пороги: 5h ≥ <strong>${thresholdCheck.t5h}%</strong>, 7d ≥ <strong>${thresholdCheck.t7d}%</strong>. Ниже — ждёт сброса, выше — отправит сразу.
+      ${hintHtml}
     </div>
     <div class="ag-cr-es-actions">
-      <button type="button" class="ag-cr-es-btn is-primary" data-es-act="confirm-quota-draft">Отправить / В очередь</button>
+      <button type="button" class="ag-cr-es-btn is-primary" data-es-act="confirm-quota-draft">${escapeHtml(confirmButtonLabel)}</button>
     </div>
   `;
 }
 
 // Формирует тело поповера для настройки таймера (пресеты, часы/минуты/секунды или точное время).
 function buildTimerPopoverBodyHtml() {
-  const presets = extraSendCore.parsePresetString(settings.quickPresets);
+  const presets = extraSendCore.parsePresetString(settings.quickPresets, activeLocale);
   const preview = buildTimerPreviewState(Date.now());
   const currentDelayMs = getPopoverRelativeDelayMs();
 
@@ -5681,19 +7650,22 @@ function buildTimerPopoverBodyHtml() {
     return `<button type="button" class="ag-cr-es-preset-btn${activeClass}" data-es-preset="${preset.ms}">+${escapeHtml(preset.label)}</button>`;
   }).join('');
 
+  const hoursLabel = tr('Часы', 'Hours');
+  const minutesLabel = tr('Минуты', 'Minutes');
+  const secondsLabel = tr('Секунды', 'Seconds');
   const inputsHtml = popoverTimerTab === 'relative'
     ? `<div class="ag-cr-es-presets">${presetsHtml}</div>
        <div class="ag-cr-es-num-grid">
          <div class="ag-cr-es-num-field">
-           <label>Часы</label>
+           <label>${escapeHtml(hoursLabel)}</label>
            <input type="number" class="ag-cr-es-input" data-es-field="rel-h" min="0" max="${MAX_RELATIVE_HOURS}" value="${popoverRelativeHours}">
          </div>
          <div class="ag-cr-es-num-field">
-           <label>Минуты</label>
+           <label>${escapeHtml(minutesLabel)}</label>
            <input type="number" class="ag-cr-es-input" data-es-field="rel-m" min="0" max="${MAX_RELATIVE_MINUTES}" value="${popoverRelativeMinutes}">
          </div>
          <div class="ag-cr-es-num-field">
-           <label>Секунды</label>
+           <label>${escapeHtml(secondsLabel)}</label>
            <input type="number" class="ag-cr-es-input" data-es-field="rel-s" min="0" max="${MAX_RELATIVE_SECONDS}" value="${popoverRelativeSeconds}">
          </div>
        </div>`
@@ -5704,25 +7676,31 @@ function buildTimerPopoverBodyHtml() {
   const relativeTabClass = popoverTimerTab === 'relative' ? ' is-active' : '';
   const clockTabClass = popoverTimerTab === 'clock' ? ' is-active' : '';
   const disabledAttr = preview.targetMs > 0 ? '' : 'disabled';
+  const relativeTabLabel = tr('Через время', 'After delay');
+  const clockTabLabel = tr('В точное время', 'At exact time');
+  const scheduleButtonLabel = tr('Запланировать отправку', 'Schedule send');
 
   return `
     <div class="ag-cr-es-tabs">
-      <button type="button" class="ag-cr-es-tab${relativeTabClass}" data-es-tab="relative">Через время</button>
-      <button type="button" class="ag-cr-es-tab${clockTabClass}" data-es-tab="clock">В точное время</button>
+      <button type="button" class="ag-cr-es-tab${relativeTabClass}" data-es-tab="relative">${escapeHtml(relativeTabLabel)}</button>
+      <button type="button" class="ag-cr-es-tab${clockTabClass}" data-es-tab="clock">${escapeHtml(clockTabLabel)}</button>
     </div>
     ${inputsHtml}
     <div class="ag-cr-es-hint-box" data-es-preview="1">${preview.html}</div>
     <div class="ag-cr-es-actions">
-      <button type="button" class="ag-cr-es-btn is-primary" data-es-act="confirm-timer" ${disabledAttr}>Запланировать отправку</button>
+      <button type="button" class="ag-cr-es-btn is-primary" data-es-act="confirm-timer" ${disabledAttr}>${escapeHtml(scheduleButtonLabel)}</button>
     </div>
   `;
 }
 
 // Формирует HTML-элементы миниатюр изображений и чипов файлов из массива media.
-function renderMediaAttachmentChipsHtml(rawMediaList, summary, itemId, allowRemove) {
+function renderMediaAttachmentChipsHtml(rawMediaList, summary, itemId, allowRemove, zoomMode = 'queue') {
   const parts = [];
   let renderedImages = 0;
   let renderedFiles = 0;
+  const fallbackAttachmentName = tr('Вложение', 'Attachment');
+  const removeAttachmentTitle = tr('Убрать вложение', 'Remove attachment');
+  const zoomHintTitle = tr('Нажмите, чтобы увеличить', 'Click to enlarge');
 
   for (let mediaIndex = 0; mediaIndex < rawMediaList.length; mediaIndex += 1) {
     const mediaItem = rawMediaList[mediaIndex];
@@ -5730,22 +7708,28 @@ function renderMediaAttachmentChipsHtml(rawMediaList, summary, itemId, allowRemo
       mediaItem?.displayName ||
       mediaItem?.description ||
       extraSendCore.extractFileBaseName(mediaItem?.uri || mediaItem?.sourceUri) ||
-      'Вложение'
+      fallbackAttachmentName
     ).trim();
     const kind = extraSendCore.classifyMediaAttachmentKind(mediaItem?.mimeType, name);
     const removeButtonHtml = allowRemove && itemId
-      ? `<button type="button" class="ag-cr-es-att-rm" data-es-qact="remove-media" data-es-id="${escapeHtml(itemId)}" data-es-media-idx="${mediaIndex}" title="Убрать вложение">×</button>`
+      ? `<button type="button" class="ag-cr-es-att-rm" data-es-qact="remove-media" data-es-id="${escapeHtml(itemId)}" data-es-media-idx="${mediaIndex}" title="${escapeHtml(removeAttachmentTitle)}">×</button>`
       : '';
 
     if (kind === 'image') {
       if (renderedImages < MAX_QUEUE_INLINE_THUMBNAILS) {
         renderedImages += 1;
-        const previewSrc = typeof mediaItem?.previewDataUrl === 'string' && mediaItem.previewDataUrl.startsWith('data:image/')
-          ? mediaItem.previewDataUrl
-          : '';
+        const previewSrc = resolveSerializedThumbDataUrl(mediaItem);
         if (previewSrc) {
+          let zoomAttrs = '';
+          if (zoomMode === 'queue' && itemId) {
+            zoomAttrs = ` data-es-qact="zoom-media" data-es-id="${escapeHtml(itemId)}" data-es-media-idx="${mediaIndex}"`;
+          } else if (zoomMode === 'popover') {
+            zoomAttrs = ` data-es-act="zoom-popover-media" data-es-media-idx="${mediaIndex}"`;
+          }
+          const zoomClass = zoomAttrs ? ' is-zoomable' : '';
+          const thumbTitle = zoomAttrs ? `${name} · ${zoomHintTitle}` : name;
           parts.push(
-            `<span class="ag-cr-es-att-thumb-wrap" title="${escapeHtml(name)}">` +
+            `<span class="ag-cr-es-att-thumb-wrap${zoomClass}"${zoomAttrs} title="${escapeHtml(thumbTitle)}">` +
               `<img class="ag-cr-es-att-thumb" src="${escapeHtml(previewSrc)}" alt="${escapeHtml(name)}" />` +
               `${removeButtonHtml}` +
             `</span>`
@@ -5772,10 +7756,14 @@ function renderMediaAttachmentChipsHtml(rawMediaList, summary, itemId, allowRemo
   }
 
   if (summary.imageCount > renderedImages) {
-    parts.push(`<span class="ag-cr-es-att-chip is-image">+${summary.imageCount - renderedImages} фото</span>`);
+    const morePhotos = summary.imageCount - renderedImages;
+    const morePhotosLabel = tr(`+${morePhotos} фото`, `+${morePhotos} photo${morePhotos === 1 ? '' : 's'}`);
+    parts.push(`<span class="ag-cr-es-att-chip is-image">${escapeHtml(morePhotosLabel)}</span>`);
   }
   if (summary.fileCount > renderedFiles) {
-    parts.push(`<span class="ag-cr-es-att-chip is-file">+${summary.fileCount - renderedFiles} файл.</span>`);
+    const moreFiles = summary.fileCount - renderedFiles;
+    const moreFilesLabel = tr(`+${moreFiles} файл.`, `+${moreFiles} file${moreFiles === 1 ? '' : 's'}`);
+    parts.push(`<span class="ag-cr-es-att-chip is-file">${escapeHtml(moreFilesLabel)}</span>`);
   }
   return parts;
 }
@@ -5785,14 +7773,19 @@ function renderContextAndCommentChipsHtml(summary, itemId, allowRemove) {
   const parts = [];
   if (summary.commentCount > 0) {
     const commentSourcesText = summary.commentSources.length > 0
-      ? `Комментарии: ${summary.commentSources.join(', ')}`
-      : `Комментариев: ${summary.commentCount}`;
+      ? tr(`Комментарии: ${summary.commentSources.join(', ')}`, `Comments: ${summary.commentSources.join(', ')}`)
+      : tr(`Комментариев: ${summary.commentCount}`, `Comments: ${summary.commentCount}`);
+    const removeCommentsTitle = tr('Убрать комментарии', 'Remove comments');
     const removeCommentsHtml = allowRemove && itemId
-      ? `<button type="button" class="ag-cr-es-att-rm" data-es-qact="remove-comments" data-es-id="${escapeHtml(itemId)}" title="Убрать комментарии">×</button>`
+      ? `<button type="button" class="ag-cr-es-att-rm" data-es-qact="remove-comments" data-es-id="${escapeHtml(itemId)}" title="${escapeHtml(removeCommentsTitle)}">×</button>`
       : '';
+    const commentShortText = tr(
+      `${summary.commentCount} комм.`,
+      summary.commentCount === 1 ? '1 comment' : `${summary.commentCount} comments`
+    );
     parts.push(
       `<span class="ag-cr-es-att-chip is-comment" title="${escapeHtml(commentSourcesText)}">` +
-        `${ICON_COMMENT}<span>${summary.commentCount} комм.</span>${removeCommentsHtml}` +
+        `${ICON_COMMENT}<span>${escapeHtml(commentShortText)}</span>${removeCommentsHtml}` +
       `</span>`
     );
   }
@@ -5801,21 +7794,24 @@ function renderContextAndCommentChipsHtml(summary, itemId, allowRemove) {
     const contextLabels = summary.contexts.map((entry) => entry.label).join(', ');
     const displayContext = summary.contexts.length === 1
       ? summary.contexts[0].label
-      : `${summary.contextCount} конт.`;
+      : tr(`${summary.contextCount} конт.`, `${summary.contextCount} ctx`);
+    const removeContextTitle = tr('Убрать контекст', 'Remove context');
     const removeContextHtml = allowRemove && itemId
-      ? `<button type="button" class="ag-cr-es-att-rm" data-es-qact="remove-context" data-es-id="${escapeHtml(itemId)}" title="Убрать контекст">×</button>`
+      ? `<button type="button" class="ag-cr-es-att-rm" data-es-qact="remove-context" data-es-id="${escapeHtml(itemId)}" title="${escapeHtml(removeContextTitle)}">×</button>`
       : '';
+    const contextTitle = tr(`Контекст: ${contextLabels}`, `Context: ${contextLabels}`);
     parts.push(
-      `<span class="ag-cr-es-att-chip is-context" title="${escapeHtml(`Контекст: ${contextLabels}`)}">` +
+      `<span class="ag-cr-es-att-chip is-context" title="${escapeHtml(contextTitle)}">` +
         `${ICON_CONTEXT}<span class="ag-cr-es-att-chip-text">${escapeHtml(displayContext)}</span>${removeContextHtml}` +
       `</span>`
     );
   }
 
   const maxVisibleMentions = 3;
+  const quoteLabel = tr('Цитата', 'Quote');
   for (let i = 0; i < Math.min(summary.mentions.length, maxVisibleMentions); i += 1) {
     const mentionItem = summary.mentions[i];
-    const mentionText = mentionItem.isQuote ? 'Цитата' : mentionItem.label;
+    const mentionText = mentionItem.isQuote ? quoteLabel : mentionItem.label;
     parts.push(
       `<span class="ag-cr-es-att-chip is-mention" title="${escapeHtml(mentionText)}">` +
         `${ICON_MENTION}<span class="ag-cr-es-att-chip-text">${escapeHtml(mentionText)}</span>` +
@@ -5830,15 +7826,15 @@ function renderContextAndCommentChipsHtml(summary, itemId, allowRemove) {
 
 // Формирует HTML-ленту миниатюр изображений и бейджей файлов/комментариев/контекста/упоминаний.
 function renderAttachmentsStripHtml(attachments, options = {}) {
-  const { itemId = '', allowRemove = false, compact = false } = options;
-  const summary = extraSendCore.summarizeComposerAttachments(attachments);
+  const { itemId = '', allowRemove = false, compact = false, zoomMode = 'queue' } = options;
+  const summary = extraSendCore.summarizeComposerAttachments(attachments, activeLocale);
   if (summary.totalCount === 0) {
     return '';
   }
 
   const rawMediaList = Array.isArray(attachments?.media) ? attachments.media : [];
   const parts = [
-    ...renderMediaAttachmentChipsHtml(rawMediaList, summary, itemId, allowRemove),
+    ...renderMediaAttachmentChipsHtml(rawMediaList, summary, itemId, allowRemove, zoomMode),
     ...renderContextAndCommentChipsHtml(summary, itemId, allowRemove),
   ];
   const compactClass = compact ? ' is-compact' : '';
@@ -5850,41 +7846,51 @@ function renderPopover() {
   if (!popoverElement || !isPopoverOpen) {
     return;
   }
-  const titleText = popoverMode === 'quota-draft' ? 'Отправить при лимитах' : 'Отправить через время';
+  const titleText = popoverMode === 'quota-draft'
+    ? tr('Отправить при лимитах', 'Send when limits reset')
+    : tr('Отправить через время', 'Send after a delay');
   const trimmedDraft = popoverDraftText.trim();
-  const attachmentsStripHtml = renderAttachmentsStripHtml(popoverCapturedSnapshot?.attachments, { compact: true });
+  const attachmentsStripHtml = renderAttachmentsStripHtml(popoverCapturedSnapshot?.attachments, {
+    compact: true,
+    zoomMode: 'popover',
+  });
   const hasAttachments = Boolean(attachmentsStripHtml);
 
   let draftHtml = '';
   if (wasPopoverDraftFromComposer && trimmedDraft) {
+    const textHeading = tr('Текст:', 'Text:');
     draftHtml = `<div class="ag-cr-es-draft-preview" title="${escapeHtml(trimmedDraft)}">` +
-      `<div class="ag-cr-es-draft-preview-line"><strong>Текст:</strong> ${escapeHtml(trimmedDraft.replace(/\s+/g, ' '))}</div>` +
+      `<div class="ag-cr-es-draft-preview-line"><strong>${escapeHtml(textHeading)}</strong> ${escapeHtml(trimmedDraft.replace(/\s+/g, ' '))}</div>` +
       `${attachmentsStripHtml}` +
     `</div>`;
   } else if (wasPopoverDraftFromComposer && hasAttachments) {
+    const attachmentsHeading = tr('Вложения из чата:', 'Chat attachments:');
+    const captionPlaceholder = tr('Добавить подпись (необязательно)…', 'Add a caption (optional)…');
     draftHtml = `<div class="ag-cr-es-draft-preview">` +
-      `<div class="ag-cr-es-draft-preview-line"><strong>Вложения из чата:</strong></div>` +
+      `<div class="ag-cr-es-draft-preview-line"><strong>${escapeHtml(attachmentsHeading)}</strong></div>` +
       `${attachmentsStripHtml}` +
     `</div>` +
     `<div class="ag-cr-es-inline-input-wrap">` +
-      `<textarea class="ag-cr-es-inline-textarea" data-es-field="draft" placeholder="Добавить подпись (необязательно)…">${escapeHtml(popoverDraftText)}</textarea>` +
+      `<textarea class="ag-cr-es-inline-textarea" data-es-field="draft" placeholder="${escapeHtml(captionPlaceholder)}">${escapeHtml(popoverDraftText)}</textarea>` +
     `</div>`;
   } else {
+    const messagePlaceholder = tr('Введите текст сообщения…', 'Enter message text…');
     draftHtml = `<div class="ag-cr-es-inline-input-wrap">` +
-      `<textarea class="ag-cr-es-inline-textarea" data-es-field="draft" placeholder="Введите текст сообщения…">${escapeHtml(popoverDraftText)}</textarea>` +
+      `<textarea class="ag-cr-es-inline-textarea" data-es-field="draft" placeholder="${escapeHtml(messagePlaceholder)}">${escapeHtml(popoverDraftText)}</textarea>` +
     `</div>`;
   }
 
   const bodyHtml = popoverMode === 'quota-draft'
     ? buildQuotaDraftPopoverBodyHtml()
     : buildTimerPopoverBodyHtml();
+  const closeTitle = tr('Закрыть', 'Close');
 
   popoverElement.innerHTML = `
     <div class="ag-cr-es-menu-head">
       <div class="ag-cr-es-menu-title-wrap">
         <span class="ag-cr-es-menu-title">${escapeHtml(titleText)}</span>
       </div>
-      <button type="button" class="ag-cr-es-menu-close" data-es-act="close" title="Закрыть">${ICON_CLOSE}</button>
+      <button type="button" class="ag-cr-es-menu-close" data-es-act="close" title="${escapeHtml(closeTitle)}">${ICON_CLOSE}</button>
     </div>
     ${draftHtml}
     <div class="ag-cr-es-menu-body">${bodyHtml}</div>
@@ -5932,6 +7938,14 @@ function handlePopoverClick(event) {
     }
     if (actionName === 'confirm-quota-draft') {
       void handleQuotaNodeAction(popoverDraftText, wasPopoverDraftFromComposer, popoverCapturedSnapshot);
+      return;
+    }
+    if (actionName === 'zoom-popover-media') {
+      const idx = parseInt(actionButton.getAttribute('data-es-media-idx') || '0', 10);
+      const rawMedia = popoverCapturedSnapshot?.liveMedia?.length
+        ? popoverCapturedSnapshot.liveMedia
+        : (popoverCapturedSnapshot?.attachments?.media || []);
+      openLightboxForMediaList(rawMedia, idx);
       return;
     }
   }
@@ -6048,6 +8062,1579 @@ function openCompactPopover(mode, anchorButton, draftText, isFromComposer, captu
 }
 
 // ============================================================================
+// 9B. UI: просмотрщик изображений (Lightbox) и нативное окно мультирассылки («В чаты»)
+// ============================================================================
+
+// Освобождает временные ObjectURL, созданные для полноразмерного просмотра изображений.
+function revokeLightboxObjectUrls() {
+  while (lightboxObjectUrls.length > 0) {
+    const url = lightboxObjectUrls.pop();
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // URL мог уже быть освобождён браузером.
+    }
+  }
+}
+
+// Закрывает полноэкранный просмотрщик изображений.
+function closeImageLightbox() {
+  lightboxImages = [];
+  lightboxIndex = 0;
+  revokeLightboxObjectUrls();
+  if (!lightboxElement) {
+    return;
+  }
+  try {
+    lightboxElement.remove();
+  } catch {
+    // Элемент мог уже быть удалён из DOM.
+  }
+  lightboxElement = null;
+}
+
+// Получает наилучший доступный URL изображения (полный inline Blob или data URL превью).
+function resolveImagePreviewUrlForLightbox(mediaItem) {
+  if (!mediaItem || typeof mediaItem !== 'object') {
+    return '';
+  }
+  const mimeType = String(mediaItem.mimeType || 'image/png');
+  const inlineBytes = mediaItem.payload?.case === 'inlineData' && mediaItem.payload?.value instanceof Uint8Array
+    ? mediaItem.payload.value
+    : null;
+  if (inlineBytes && inlineBytes.length > 0) {
+    try {
+      const objectUrl = URL.createObjectURL(new Blob([inlineBytes], { type: mimeType }));
+      lightboxObjectUrls.push(objectUrl);
+      return objectUrl;
+    } catch {
+      // Откатываемся на Base64/previewDataUrl, если Blob URL недоступен.
+    }
+  }
+  if (typeof mediaItem.payloadBase64 === 'string' && mediaItem.payloadBase64) {
+    return `data:${mimeType};base64,${mediaItem.payloadBase64}`;
+  }
+  if (typeof mediaItem.previewDataUrl === 'string' && mediaItem.previewDataUrl) {
+    return mediaItem.previewDataUrl;
+  }
+  if (mediaItem.thumbnail instanceof Uint8Array && mediaItem.thumbnail.length > 0) {
+    try {
+      const thumbUrl = URL.createObjectURL(new Blob([mediaItem.thumbnail], { type: 'image/png' }));
+      lightboxObjectUrls.push(thumbUrl);
+      return thumbUrl;
+    } catch {
+      return `data:image/png;base64,${uint8ArrayToBase64(mediaItem.thumbnail)}`;
+    }
+  }
+  if (typeof mediaItem.thumbnailBase64 === 'string' && mediaItem.thumbnailBase64) {
+    return `data:image/png;base64,${mediaItem.thumbnailBase64}`;
+  }
+  return '';
+}
+
+// Перерисовывает активный кадр в открытом просмотрщике изображений.
+function renderImageLightbox() {
+  if (!lightboxElement || lightboxImages.length === 0) {
+    return;
+  }
+  const clampedIdx = Math.max(0, Math.min(lightboxImages.length - 1, lightboxIndex));
+  lightboxIndex = clampedIdx;
+  const activeImg = lightboxImages[clampedIdx];
+  const hasMultiple = lightboxImages.length > 1;
+  const counterHtml = hasMultiple
+    ? `<span class="ag-cr-es-lb-counter">${clampedIdx + 1} / ${lightboxImages.length}</span>`
+    : '';
+  const prevBtnHtml = hasMultiple
+    ? `<button type="button" class="ag-cr-es-lb-nav is-prev" data-es-lb-act="prev" title="${escapeHtml(tr('Предыдущее', 'Previous'))}">${ICON_LEFT}</button>`
+    : '';
+  const nextBtnHtml = hasMultiple
+    ? `<button type="button" class="ag-cr-es-lb-nav is-next" data-es-lb-act="next" title="${escapeHtml(tr('Следующее', 'Next'))}">${ICON_RIGHT}</button>`
+    : '';
+
+  lightboxElement.innerHTML = `
+    <div class="ag-cr-es-lb-stage">
+      <div class="ag-cr-es-lb-top">
+        <span class="ag-cr-es-lb-name" title="${escapeHtml(activeImg.name)}">${escapeHtml(activeImg.name)}</span>
+        <div class="ag-cr-es-lb-top-right">
+          ${counterHtml}
+          <button type="button" class="ag-cr-es-menu-close" data-es-lb-act="close" title="${escapeHtml(tr('Закрыть (Esc)', 'Close (Esc)'))}">${ICON_CLOSE}</button>
+        </div>
+      </div>
+      <div class="ag-cr-es-lb-img-wrap">
+        ${prevBtnHtml}
+        <img class="ag-cr-es-lb-img" src="${escapeHtml(activeImg.src)}" alt="${escapeHtml(activeImg.name)}" />
+        ${nextBtnHtml}
+      </div>
+    </div>
+  `;
+}
+
+// Открывает полноразмерный просмотрщик для списка изображений по выбранному индексу.
+function openImageLightbox(imagesList, startIndex = 0) {
+  if (isDisposed || !Array.isArray(imagesList) || imagesList.length === 0) {
+    return;
+  }
+  const validImages = imagesList.filter((entry) => entry && entry.src);
+  if (validImages.length === 0) {
+    return;
+  }
+  lightboxImages = validImages;
+  lightboxIndex = Math.max(0, Math.min(validImages.length - 1, Number(startIndex) || 0));
+
+  if (!lightboxElement || !lightboxElement.isConnected) {
+    lightboxElement = document.createElement('div');
+    lightboxElement.className = 'ag-cr-es-lb-backdrop';
+    lightboxElement.setAttribute('data-ag-cr-owned', '1');
+    lightboxElement.addEventListener('click', (event) => {
+      event.stopPropagation();
+      if (event.target === lightboxElement || event.target?.classList?.contains('ag-cr-es-lb-img-wrap')) {
+        closeImageLightbox();
+        return;
+      }
+      const actionEl = event.target?.closest?.('[data-es-lb-act]');
+      const actionName = actionEl?.getAttribute?.('data-es-lb-act');
+      if (actionName === 'close') {
+        closeImageLightbox();
+      } else if (actionName === 'prev' && lightboxImages.length > 1) {
+        lightboxIndex = (lightboxIndex - 1 + lightboxImages.length) % lightboxImages.length;
+        renderImageLightbox();
+      } else if (actionName === 'next' && lightboxImages.length > 1) {
+        lightboxIndex = (lightboxIndex + 1) % lightboxImages.length;
+        renderImageLightbox();
+      }
+    });
+    document.body.appendChild(lightboxElement);
+  }
+  renderImageLightbox();
+  void lightboxElement.offsetWidth;
+  lightboxElement.classList.add('is-visible');
+}
+
+// Собирает кликабельный список изображений из массива mediaItem для открытия в Lightbox.
+function openLightboxForMediaList(rawMediaList, targetMediaIndex = 0) {
+  revokeLightboxObjectUrls();
+  const images = [];
+  let startImageIdx = 0;
+  for (let i = 0; i < rawMediaList.length; i += 1) {
+    const mediaItem = rawMediaList[i];
+    const name = String(
+      mediaItem?.displayName ||
+      mediaItem?.description ||
+      extraSendCore.extractFileBaseName(mediaItem?.uri || mediaItem?.sourceUri) ||
+      tr('Изображение', 'Image')
+    ).trim();
+    const kind = extraSendCore.classifyMediaAttachmentKind(mediaItem?.mimeType, name);
+    if (kind !== 'image') {
+      continue;
+    }
+    const src = resolveImagePreviewUrlForLightbox(mediaItem);
+    if (!src) {
+      continue;
+    }
+    if (i === targetMediaIndex) {
+      startImageIdx = images.length;
+    }
+    images.push({ name, src });
+  }
+  if (images.length > 0) {
+    openImageLightbox(images, startImageIdx);
+  }
+}
+
+// Вычисляет относительную задержку таймера мультирассылки в миллисекундах.
+function getBroadcastRelativeDelayMs() {
+  const clampedHours = Math.max(0, Math.min(MAX_RELATIVE_HOURS, Number(broadcastRelativeHours) || 0));
+  const clampedMinutes = Math.max(0, Math.min(MAX_RELATIVE_MINUTES, Number(broadcastRelativeMinutes) || 0));
+  const clampedSeconds = Math.max(0, Math.min(3600, Number(broadcastRelativeSeconds) || 0));
+  return (clampedHours * 3600 + clampedMinutes * 60 + clampedSeconds) * 1000;
+}
+
+// Вычисляет целевой timestamp и подсказку для вкладки «Через время» внутри окна мультирассылки.
+function buildBroadcastTimerPreviewState(nowMs) {
+  if (broadcastTimerTab === 'relative') {
+    const delayMs = getBroadcastRelativeDelayMs();
+    const targetMs = delayMs >= MIN_RELATIVE_DELAY_MS ? nowMs + delayMs : 0;
+    const clockFormatted = targetMs > 0 ? escapeHtml(extraSendCore.formatClockLabel(targetMs, nowMs, activeLocale)) : '';
+    const countdownFormatted = targetMs > 0 ? escapeHtml(extraSendCore.formatCountdown(delayMs, activeLocale)) : '';
+    const html = targetMs > 0
+      ? tr(
+        `Отправка в <strong>${clockFormatted}</strong> (через ${countdownFormatted})`,
+        `Send at <strong>${clockFormatted}</strong> (in ${countdownFormatted})`
+      )
+      : tr('Укажите задержку не меньше 5 секунд', 'Enter a delay of at least 5 seconds');
+    return { targetMs, html };
+  }
+
+  const targetMs = extraSendCore.parseClockTimeToTargetMs(broadcastClockValue, nowMs);
+  const clockFormatted = targetMs > 0 ? escapeHtml(extraSendCore.formatClockLabel(targetMs, nowMs, activeLocale)) : '';
+  const countdownFormatted = targetMs > 0 ? escapeHtml(extraSendCore.formatCountdown(targetMs - nowMs, activeLocale)) : '';
+  const html = targetMs > 0
+    ? tr(
+      `Отправка: <strong>${clockFormatted}</strong> (через ${countdownFormatted})`,
+      `Send: <strong>${clockFormatted}</strong> (in ${countdownFormatted})`
+    )
+    : tr('Укажите корректное время ЧЧ:ММ', 'Enter a valid HH:MM time');
+  return { targetMs, html };
+}
+
+// Закрывает модальное окно мультирассылки (мгновенно или с анимацией).
+function closeBroadcastModal(isImmediate = false) {
+  isBroadcastModalOpen = false;
+  isCreatingBroadcastGroup = false;
+  broadcastNewGroupName = '';
+  broadcastOpenDropdown = '';
+  broadcastCapturedSnapshot = null;
+  broadcastLiveMedia = [];
+  broadcastReviewComments = null;
+  broadcastAttachedContext = null;
+  broadcastLexicalStateJson = null;
+  broadcastOriginalText = '';
+  closeImageLightbox();
+  if (!broadcastModalElement) {
+    return;
+  }
+  if (isImmediate) {
+    try {
+      broadcastModalElement.remove();
+    } catch {
+      // Узел мог уже быть удалён из DOM.
+    }
+    broadcastModalElement = null;
+    return;
+  }
+
+  broadcastModalElement.classList.remove('is-visible');
+  const closingElement = broadcastModalElement;
+  setTimeout(() => {
+    if (!isBroadcastModalOpen && closingElement === broadcastModalElement) {
+      try {
+        closingElement.remove();
+      } catch {
+        // Узел мог уже исчезнуть при выгрузке мода.
+      }
+      broadcastModalElement = null;
+    }
+  }, MENU_CLOSE_ANIMATION_MS);
+}
+
+// Возвращает короткую подпись выбранной пары Модель + Усилие для бейджа в очереди.
+function buildSelectedModelSummaryLabel() {
+  const { modelFamilies } = readLiveModelCatalog();
+  if (broadcastModelFamily === 'keep') {
+    return broadcastEffort === 'keep'
+      ? ''
+      : extraSendCore.formatEffortDisplayLabel(broadcastEffort, activeLocale);
+  }
+  const family = modelFamilies.find((entry) => entry.familyKey === broadcastModelFamily);
+  if (!family) {
+    return '';
+  }
+  if (family.isOrchestrator) {
+    const planner = family.planners.find((p) => p.familyKey === broadcastPlannerFamily) || family.planners[0];
+    const effLabel = extraSendCore.formatEffortDisplayLabel(broadcastEffort, activeLocale);
+    const plannerShort = planner ? planner.displayName.replace(/^Gemini\s+/i, '') : '';
+    return ['Orch', plannerShort, effLabel].filter(Boolean).join(' · ');
+  }
+  const shortName = family.displayName.replace(/^Gemini\s+/i, '');
+  const effLabel = family.efforts.length > 0
+    ? extraSendCore.formatEffortDisplayLabel(broadcastEffort, activeLocale)
+    : '';
+  return [shortName, effLabel].filter(Boolean).join(' · ');
+}
+
+// Вычисляет доступные уровни размышления строго для текущей выбранной модели (или планировщика Orchestrator).
+function resolveAvailableBroadcastEfforts(modelFamilies) {
+  if (broadcastModelFamily === 'keep') {
+    const availableSet = new Set();
+    for (let i = 0; i < modelFamilies.length; i += 1) {
+      const fam = modelFamilies[i];
+      for (let j = 0; j < (fam.efforts || []).length; j += 1) {
+        availableSet.add(fam.efforts[j].effortKey);
+      }
+    }
+    const ordered = ['xhigh', 'high', 'medium', 'low'].filter((k) => availableSet.has(k));
+    const list = ['keep', ...(ordered.length > 0 ? ordered : ['xhigh', 'high', 'medium', 'low'])];
+    return { family: null, planner: null, effortKeys: list, supportsEffort: true };
+  }
+
+  const family = modelFamilies.find((entry) => entry.familyKey === broadcastModelFamily) || null;
+  if (!family) {
+    return { family: null, planner: null, effortKeys: ['keep'], supportsEffort: false };
+  }
+
+  if (family.isOrchestrator) {
+    const planner =
+      family.planners.find((p) => p.familyKey === broadcastPlannerFamily) ||
+      family.planners[0] ||
+      null;
+    const effortKeys = planner ? planner.efforts.map((entry) => entry.effortKey) : [];
+    return {
+      family,
+      planner,
+      effortKeys,
+      supportsEffort: effortKeys.length > 0,
+    };
+  }
+
+  const effortKeys = (family.efforts || []).map((entry) => entry.effortKey);
+  return {
+    family,
+    planner: null,
+    effortKeys,
+    supportsEffort: effortKeys.length > 0,
+  };
+}
+
+// Согласует broadcastEffort при смене модели: если нового уровня нет у этой модели — мягко подбирает ближайший.
+function reconcileBroadcastEffortForModel(modelFamilies) {
+  const { family, planner, effortKeys, supportsEffort } = resolveAvailableBroadcastEfforts(modelFamilies);
+  if (broadcastModelFamily === 'keep') {
+    if (!effortKeys.includes(broadcastEffort)) {
+      broadcastEffort = 'keep';
+    }
+    return;
+  }
+  if (!supportsEffort || effortKeys.length === 0) {
+    broadcastEffort = 'keep';
+    return;
+  }
+  if (effortKeys.includes(broadcastEffort)) {
+    return;
+  }
+  if (broadcastEffort === 'keep') {
+    const defaultKey = family?.isOrchestrator
+      ? (planner?.efforts?.[0]?.effortKey || effortKeys[0])
+      : (family?.defaultEffort || effortKeys[0]);
+    broadcastEffort = effortKeys.includes(defaultKey) ? defaultKey : effortKeys[0];
+    return;
+  }
+  const rankMap = { low: 1, medium: 2, high: 3, xhigh: 4 };
+  const targetRank = rankMap[broadcastEffort] || 3;
+  let bestKey = effortKeys[0];
+  let bestDist = Math.abs((rankMap[bestKey] || 0) - targetRank);
+  for (let i = 1; i < effortKeys.length; i += 1) {
+    const candidateKey = effortKeys[i];
+    const dist = Math.abs((rankMap[candidateKey] || 0) - targetRank);
+    if (dist < bestDist || (dist === bestDist && (rankMap[candidateKey] || 0) < (rankMap[bestKey] || 0))) {
+      bestKey = candidateKey;
+      bestDist = dist;
+    }
+  }
+  broadcastEffort = bestKey;
+}
+
+// Читает выбранные или вставленные пользователем файлы и добавляет их в вложения мультирассылки.
+async function addFilesToBroadcastMedia(fileList) {
+  const files = Array.from(fileList || []);
+  if (files.length === 0) {
+    return;
+  }
+  for (let i = 0; i < files.length; i += 1) {
+    const file = files[i];
+    if (!file) {
+      continue;
+    }
+    try {
+      const arrayBuffer = await file.arrayBuffer();
+      const bytes = new Uint8Array(arrayBuffer);
+      const mimeType = String(file.type || 'application/octet-stream');
+      const displayName = String(file.name || (mimeType.startsWith('image/') ? `image-${Date.now()}.png` : 'file'));
+      const kind = extraSendCore.classifyMediaAttachmentKind(mimeType, displayName);
+      let previewDataUrl = '';
+      if (kind === 'image' && bytes.length > 0 && bytes.length <= MAX_SERIALIZED_INLINE_MEDIA_BYTES * 3) {
+        previewDataUrl = `data:${mimeType};base64,${uint8ArrayToBase64(bytes)}`;
+      }
+      const mediaObj = normalizeProtoMediaObject({
+        mimeType,
+        displayName,
+        description: displayName,
+        payload: { case: 'inlineData', value: bytes },
+      });
+      if (mediaObj) {
+        mediaObj.previewDataUrl = previewDataUrl;
+        broadcastLiveMedia.push(mediaObj);
+      }
+    } catch {
+      // Недоступный файл пропускаем, не прерывая остальные вложения.
+    }
+  }
+  refreshBroadcastComposerAttachmentsInPlace();
+}
+
+// Строит HTML-строку сохранённых групп получателей и кнопку создания новой группы.
+function buildBroadcastGroupsBarHtml(availableChatIdSet) {
+  const pillsHtml = broadcastGroups.map((group) => {
+    const validChatIds = group.chatIds.filter((id) => availableChatIdSet.has(id));
+    const isAllSelected = validChatIds.length > 0 && validChatIds.every((id) => broadcastSelectedIds.has(id));
+    const activeClass = isAllSelected ? ' is-active' : '';
+    const deleteTitle = tr('Удалить группу', 'Delete group');
+    return `
+      <span class="ag-cr-es-bc-group-pill${activeClass}" data-es-bc-act="toggle-group" data-es-bc-gid="${escapeHtml(group.id)}" title="${escapeHtml(group.name)} (${validChatIds.length})">
+        <span class="ag-cr-es-bc-group-name">${escapeHtml(group.name)}</span>
+        <span class="ag-cr-es-bc-group-cnt">${validChatIds.length}</span>
+        <button type="button" class="ag-cr-es-bc-group-rm" data-es-bc-act="delete-group" data-es-bc-gid="${escapeHtml(group.id)}" title="${escapeHtml(deleteTitle)}">×</button>
+      </span>
+    `;
+  }).join('');
+
+  if (isCreatingBroadcastGroup) {
+    const namePlaceholder = tr('Название группы (напр. Моды)…', 'Group name (e.g. Mods)…');
+    const saveLabel = tr('Сохранить', 'Save');
+    const cancelLabel = tr('Отмена', 'Cancel');
+    return `
+      <div class="ag-cr-es-bc-groups-row">
+        ${pillsHtml}
+        <div class="ag-cr-es-bc-group-form">
+          <input type="text" class="ag-cr-es-input ag-cr-es-bc-group-input" data-es-bc-field="group-name" maxlength="${MAX_BROADCAST_GROUP_NAME_LENGTH}" placeholder="${escapeHtml(namePlaceholder)}" value="${escapeHtml(broadcastNewGroupName)}">
+          <button type="button" class="ag-cr-es-preset-btn is-active" data-es-bc-act="save-group">${escapeHtml(saveLabel)}</button>
+          <button type="button" class="ag-cr-es-preset-btn" data-es-bc-act="cancel-group">${escapeHtml(cancelLabel)}</button>
+        </div>
+      </div>
+    `;
+  }
+
+  const canSaveGroup = broadcastSelectedIds.size > 0 && broadcastGroups.length < MAX_BROADCAST_GROUPS;
+  const saveGroupBtn = canSaveGroup
+    ? `<button type="button" class="ag-cr-es-bc-group-add" data-es-bc-act="start-save-group">${ICON_PLUS}<span>${escapeHtml(tr('Сохранить группу', 'Save group'))}</span></button>`
+    : '';
+  if (!pillsHtml && !saveGroupBtn) {
+    return '';
+  }
+  return `<div class="ag-cr-es-bc-groups-row">${pillsHtml}${saveGroupBtn}</div>`;
+}
+
+// Формирует HTML одной нативной строки чата внутри папки проекта.
+function buildBroadcastChatRowHtml(chatInfo, catalog, nowMs) {
+  const isSelected = broadcastSelectedIds.has(chatInfo.cascadeId);
+  const selectedClass = isSelected ? ' is-selected' : '';
+  const emojiHtml = chatInfo.emoji
+    ? `<span class="ag-cr-es-bc-emoji">${escapeHtml(chatInfo.emoji)}</span>`
+    : '';
+  const pinHtml = chatInfo.isPinned
+    ? `<span class="ag-cr-es-bc-pin" title="${escapeHtml(tr('Закреплён', 'Pinned'))}">${ICON_PIN}</span>`
+    : '';
+  const currentTagHtml = chatInfo.isCurrentChat
+    ? `<span class="ag-cr-es-bc-badge is-muted">${escapeHtml(tr('текущий', 'current'))}</span>`
+    : '';
+  const ageText = extraSendCore.formatRelativeAgeShort(chatInfo.lastModifiedSec, nowMs, activeLocale);
+  const ageHtml = ageText
+    ? `<span class="ag-cr-es-bc-age">${escapeHtml(ageText)}</span>`
+    : '';
+
+  const statusBadges = [];
+  if (chatInfo.isRunning) {
+    statusBadges.push(`<span class="ag-cr-es-bc-running-dot" title="${escapeHtml(tr('Генерирует ответ', 'Running'))}"></span>`);
+  }
+  if (chatInfo.nativeQueueCount > 0) {
+    statusBadges.push(
+      `<span class="ag-cr-es-bc-badge is-queue" title="${escapeHtml(tr('В нативной очереди Antigravity', 'In Antigravity native queue'))}">Q:${chatInfo.nativeQueueCount}</span>`
+    );
+  }
+  if (chatInfo.extraSendCount > 0) {
+    statusBadges.push(
+      `<span class="ag-cr-es-bc-badge is-es-queue" title="${escapeHtml(tr('В очереди Extra Send', 'In Extra Send queue'))}">ES:${chatInfo.extraSendCount}</span>`
+    );
+  }
+
+  // Показываем итоговую модель + усилие (с учётом выбранной внизу пары Модель/Усилие).
+  const hasOverride = broadcastModelFamily !== 'keep' || broadcastEffort !== 'keep';
+  let modelBadgeText = '';
+  let modelBadgeClass = '';
+  if (hasOverride && isSelected) {
+    const resolved = extraSendCore.resolveBroadcastTargetModel(
+      catalog.modelFamilies,
+      catalog.clientModelConfigs,
+      chatInfo.currentModelValue,
+      chatInfo.currentOrchValue,
+      {
+        modelFamilyKey: broadcastModelFamily,
+        plannerFamilyKey: broadcastPlannerFamily,
+        effortKey: broadcastEffort,
+      }
+    );
+    const shortFamily = String(resolved.familyName || chatInfo.familyName || '').replace(/^Gemini\s+/i, '');
+    const effLabel = extraSendCore.formatEffortDisplayLabel(resolved.resolvedEffort, activeLocale);
+    modelBadgeText = shortFamily && effLabel ? `${shortFamily} · ${effLabel}` : (shortFamily || effLabel);
+    if (!resolved.isExactMatch && resolved.resolvedEffort) {
+      modelBadgeText += ' ↓';
+      modelBadgeClass = ' is-fallback';
+    } else if (resolved.changed) {
+      modelBadgeClass = ' is-changed';
+    }
+  } else {
+    const shortFamily = String(chatInfo.familyName || '').replace(/^Gemini\s+/i, '');
+    const effLabel = extraSendCore.formatEffortDisplayLabel(chatInfo.currentEffortKey, activeLocale);
+    modelBadgeText = shortFamily && effLabel ? `${shortFamily} · ${effLabel}` : (shortFamily || effLabel);
+  }
+
+  const modelBadgeHtml = modelBadgeText
+    ? `<span class="ag-cr-es-bc-badge is-model${modelBadgeClass}" title="${escapeHtml(chatInfo.currentModelLabel || modelBadgeText)}">${escapeHtml(modelBadgeText)}</span>`
+    : '';
+
+  return `
+    <button type="button" class="ag-cr-es-bc-chat-row${selectedClass}" data-es-bc-act="toggle-chat" data-es-bc-cid="${escapeHtml(chatInfo.cascadeId)}">
+      <span class="ag-cr-es-bc-check">${isSelected ? ICON_CHECK : ''}</span>
+      <span class="ag-cr-es-bc-chat-info">
+        ${emojiHtml}
+        <span class="ag-cr-es-bc-chat-title" title="${escapeHtml(chatInfo.title)}">${escapeHtml(chatInfo.title)}</span>
+        ${pinHtml}
+        ${currentTagHtml}
+      </span>
+      <span class="ag-cr-es-bc-chat-meta">
+        ${statusBadges.join('')}
+        ${modelBadgeHtml}
+        ${ageHtml}
+      </span>
+    </button>
+  `;
+}
+
+// Формирует нативное сворачиваемое дерево проектов и чатов (как в боковой панели Antigravity).
+function buildBroadcastProjectTreeHtml(catalog) {
+  const query = broadcastSearchQuery.trim().toLowerCase();
+  const nowMs = Date.now();
+  const folderBlocks = [];
+
+  for (let i = 0; i < catalog.projectGroups.length; i += 1) {
+    const group = catalog.projectGroups[i];
+    const matchingChats = query
+      ? group.chats.filter((chat) => (
+        chat.title.toLowerCase().includes(query) ||
+        group.projectName.toLowerCase().includes(query) ||
+        chat.cascadeId.toLowerCase().includes(query)
+      ))
+      : group.chats;
+
+    if (matchingChats.length === 0) {
+      continue;
+    }
+
+    const isExpanded = Boolean(query) || broadcastExpandedProjects.has(group.projectId);
+    const selectableChats = matchingChats.filter((chat) => !chat.isCurrentChat);
+    const targetForFolderToggle = selectableChats.length > 0 ? selectableChats : matchingChats;
+    const selectedInFolderCount = matchingChats.filter((chat) => broadcastSelectedIds.has(chat.cascadeId)).length;
+    const isAllFolderSelected =
+      targetForFolderToggle.length > 0 &&
+      targetForFolderToggle.every((chat) => broadcastSelectedIds.has(chat.cascadeId));
+    const isPartialFolder = selectedInFolderCount > 0 && !isAllFolderSelected;
+
+    const chevronStyle = isExpanded ? '' : 'transform:rotate(-90deg);';
+    const checkStateClass = isAllFolderSelected
+      ? ' is-checked'
+      : (isPartialFolder ? ' is-partial' : '');
+    const countText = selectedInFolderCount > 0
+      ? `${selectedInFolderCount}/${matchingChats.length}`
+      : String(matchingChats.length);
+    const folderCheckTitle = isAllFolderSelected
+      ? tr('Снять все чаты проекта', 'Deselect project chats')
+      : tr('Выбрать все чаты проекта', 'Select all project chats');
+
+    const rowsHtml = isExpanded
+      ? `<div class="ag-cr-es-bc-folder-children">${matchingChats.map((chat) => buildBroadcastChatRowHtml(chat, catalog, nowMs)).join('')}</div>`
+      : '';
+
+    folderBlocks.push(`
+      <div class="ag-cr-es-bc-folder${isExpanded ? ' is-open' : ''}">
+        <div class="ag-cr-es-bc-folder-head" data-es-bc-act="toggle-folder" data-es-bc-pid="${escapeHtml(group.projectId)}">
+          <span class="ag-cr-es-bc-folder-chev" style="${chevronStyle}">${ICON_CHEVRON_DOWN}</span>
+          <button type="button" class="ag-cr-es-bc-check ag-cr-es-bc-folder-check${checkStateClass}" data-es-bc-act="toggle-folder-select" data-es-bc-pid="${escapeHtml(group.projectId)}" title="${escapeHtml(folderCheckTitle)}">
+            ${isAllFolderSelected ? ICON_CHECK : (isPartialFolder ? '<span class="ag-cr-es-bc-partial-bar"></span>' : '')}
+          </button>
+          <span class="ag-cr-es-bc-folder-icon">${ICON_FOLDER}</span>
+          <span class="ag-cr-es-bc-folder-name" title="${escapeHtml(group.projectName)}">${escapeHtml(group.projectName)}</span>
+          <span class="ag-cr-es-bc-folder-cnt${selectedInFolderCount > 0 ? ' is-has-sel' : ''}">${escapeHtml(countText)}</span>
+        </div>
+        ${rowsHtml}
+      </div>
+    `);
+  }
+
+  if (folderBlocks.length === 0) {
+    const emptyText = query
+      ? tr('По запросу чаты не найдены', 'No chats match your search')
+      : tr('Нет доступных чатов для рассылки', 'No available chats found');
+    return `<div class="ag-cr-es-bc-empty">${escapeHtml(emptyText)}</div>`;
+  }
+  return folderBlocks.join('');
+}
+
+// Формирует верхнюю ленту вложений НАД текстовым полем (кликабельные фото с зумом, файлы, комментарии, контекст, @упоминания).
+function buildBroadcastAttachmentsAboveHtml() {
+  const parts = [];
+  const removeTitle = tr('Убрать вложение', 'Remove attachment');
+  const zoomTitle = tr('Нажмите, чтобы увеличить', 'Click to enlarge');
+
+  for (let i = 0; i < broadcastLiveMedia.length; i += 1) {
+    const mediaItem = broadcastLiveMedia[i];
+    const name = String(
+      mediaItem?.displayName ||
+      mediaItem?.description ||
+      extraSendCore.extractFileBaseName(mediaItem?.uri || mediaItem?.sourceUri) ||
+      tr('Вложение', 'Attachment')
+    ).trim();
+    const kind = extraSendCore.classifyMediaAttachmentKind(mediaItem?.mimeType, name);
+    const removeBtn = `<button type="button" class="ag-cr-es-bc-att-rm" data-es-bc-act="rm-media" data-es-bc-idx="${i}" title="${escapeHtml(removeTitle)}">×</button>`;
+
+    if (kind === 'image') {
+      const thumbSrc = resolveSerializedThumbDataUrl(mediaItem);
+      if (thumbSrc) {
+        parts.push(`
+          <div class="ag-cr-es-bc-img-card" data-es-bc-act="zoom-media" data-es-bc-idx="${i}" title="${escapeHtml(`${name} · ${zoomTitle}`)}">
+            <img class="ag-cr-es-bc-img-thumb" src="${escapeHtml(thumbSrc)}" alt="${escapeHtml(name)}" />
+            <span class="ag-cr-es-bc-img-zoom">${ICON_ZOOM}</span>
+            ${removeBtn}
+          </div>
+        `);
+      } else {
+        parts.push(`
+          <span class="ag-cr-es-att-chip is-image" title="${escapeHtml(name)}">
+            ${ICON_IMAGE}<span class="ag-cr-es-att-chip-text">${escapeHtml(name)}</span>${removeBtn}
+          </span>
+        `);
+      }
+      continue;
+    }
+
+    parts.push(`
+      <span class="ag-cr-es-att-chip is-file" title="${escapeHtml(name)}">
+        ${ICON_FILE}<span class="ag-cr-es-att-chip-text">${escapeHtml(name)}</span>${removeBtn}
+      </span>
+    `);
+  }
+
+  const richSummary = extraSendCore.summarizeComposerAttachments({
+    media: [],
+    reviewComments: broadcastReviewComments,
+    attachedContext: broadcastAttachedContext,
+    lexicalStateJson: broadcastLexicalStateJson,
+  }, activeLocale);
+
+  if (richSummary.commentCount > 0) {
+    const tipText = richSummary.commentSources.length > 0
+      ? tr(`Комментарии: ${richSummary.commentSources.join(', ')}`, `Comments: ${richSummary.commentSources.join(', ')}`)
+      : tr(`Комментариев: ${richSummary.commentCount}`, `Comments: ${richSummary.commentCount}`);
+    const label = tr(
+      `${richSummary.commentCount} комм.`,
+      richSummary.commentCount === 1 ? '1 comment' : `${richSummary.commentCount} comments`
+    );
+    parts.push(`
+      <span class="ag-cr-es-att-chip is-comment" title="${escapeHtml(tipText)}">
+        ${ICON_COMMENT}<span>${escapeHtml(label)}</span>
+        <button type="button" class="ag-cr-es-att-rm" data-es-bc-act="rm-comments" title="${escapeHtml(tr('Убрать комментарии', 'Remove comments'))}">×</button>
+      </span>
+    `);
+  }
+
+  if (richSummary.contextCount > 0) {
+    const labels = richSummary.contexts.map((c) => c.label).join(', ');
+    const displayCtx = richSummary.contexts.length === 1
+      ? richSummary.contexts[0].label
+      : tr(`${richSummary.contextCount} конт.`, `${richSummary.contextCount} ctx`);
+    parts.push(`
+      <span class="ag-cr-es-att-chip is-context" title="${escapeHtml(tr(`Контекст: ${labels}`, `Context: ${labels}`))}">
+        ${ICON_CONTEXT}<span class="ag-cr-es-att-chip-text">${escapeHtml(displayCtx)}</span>
+        <button type="button" class="ag-cr-es-att-rm" data-es-bc-act="rm-context" title="${escapeHtml(tr('Убрать контекст', 'Remove context'))}">×</button>
+      </span>
+    `);
+  }
+
+  if (richSummary.mentions.length > 0) {
+    const quoteLabel = tr('Цитата', 'Quote');
+    const previewNames = richSummary.mentions.map((m) => (m.isQuote ? quoteLabel : m.label)).join(', ');
+    const firstMention = richSummary.mentions[0].isQuote ? quoteLabel : richSummary.mentions[0].label;
+    const mentionBadgeText = richSummary.mentions.length === 1
+      ? firstMention
+      : `${firstMention} +${richSummary.mentions.length - 1}`;
+    parts.push(`
+      <span class="ag-cr-es-att-chip is-mention" title="${escapeHtml(previewNames)}">
+        ${ICON_MENTION}<span class="ag-cr-es-att-chip-text">${escapeHtml(mentionBadgeText)}</span>
+        <button type="button" class="ag-cr-es-att-rm" data-es-bc-act="rm-mentions" title="${escapeHtml(tr('Убрать упоминания', 'Remove mentions'))}">×</button>
+      </span>
+    `);
+  }
+
+  if (parts.length === 0) {
+    return '';
+  }
+  return `<div class="ag-cr-es-bc-att-bar">${parts.join('')}</div>`;
+}
+
+// Возвращает data:image/... URL миниатюры из живого или сериализованного Media-объекта.
+function resolveSerializedThumbDataUrl(mediaItem) {
+  if (!mediaItem || typeof mediaItem !== 'object') {
+    return '';
+  }
+  if (typeof mediaItem.previewDataUrl === 'string' && mediaItem.previewDataUrl.startsWith('data:image/')) {
+    return mediaItem.previewDataUrl;
+  }
+  if (mediaItem.thumbnail instanceof Uint8Array && mediaItem.thumbnail.length > 0) {
+    return `data:image/png;base64,${uint8ArrayToBase64(mediaItem.thumbnail)}`;
+  }
+  if (typeof mediaItem.thumbnailBase64 === 'string' && mediaItem.thumbnailBase64) {
+    return `data:image/png;base64,${mediaItem.thumbnailBase64}`;
+  }
+  const mimeType = String(mediaItem.mimeType || 'image/png');
+  const inlineBytes = mediaItem.payload?.case === 'inlineData' && mediaItem.payload?.value instanceof Uint8Array
+    ? mediaItem.payload.value
+    : null;
+  if (inlineBytes && inlineBytes.length > 0 && inlineBytes.length <= MAX_SERIALIZED_INLINE_MEDIA_BYTES * 3) {
+    return `data:${mimeType};base64,${uint8ArrayToBase64(inlineBytes)}`;
+  }
+  if (typeof mediaItem.payloadBase64 === 'string' && mediaItem.payloadBase64) {
+    return `data:${mimeType};base64,${mediaItem.payloadBase64}`;
+  }
+  return '';
+}
+
+// Формирует нативные выпадающие селекторы [Модель ⌄] [Планировщик ⌄] [Уровень ⌄] с динамическими усилиями под модель.
+function buildBroadcastNativeModelControlsHtml(modelFamilies) {
+  reconcileBroadcastEffortForModel(modelFamilies);
+  const { family, planner, effortKeys, supportsEffort } = resolveAvailableBroadcastEfforts(modelFamilies);
+
+  const modelIconHtml = family?.iconUri
+    ? `<img class="ag-cr-es-bc-model-ico" src="${escapeHtml(family.iconUri)}" alt="" />`
+    : '';
+  const modelBtnLabel = family ? family.displayName : tr('Модель чата', 'Chat model');
+  const modelMenuOpen = broadcastOpenDropdown === 'model';
+
+  // Меню выбора модели (нативные группы + иконки + бейдж New + «Модель чата»).
+  let modelMenuHtml = '';
+  if (modelMenuOpen) {
+    const keepActive = broadcastModelFamily === 'keep';
+    const itemsHtml = [
+      `<button type="button" class="ag-cr-es-bc-dd-item${keepActive ? ' is-active' : ''}" data-es-bc-pick-model="keep">
+         <span class="ag-cr-es-bc-dd-main">
+           <span class="ag-cr-es-bc-dd-title">${escapeHtml(tr('Как в чате', 'Keep chat model'))}</span>
+           <span class="ag-cr-es-bc-dd-sub">${escapeHtml(tr('Каждый чат сохраняет свою модель', 'Each chat keeps its model'))}</span>
+         </span>
+         <span class="ag-cr-es-bc-dd-check">${keepActive ? ICON_CHECK : ''}</span>
+       </button>`,
+    ];
+    let lastGroupName = '';
+    for (let i = 0; i < modelFamilies.length; i += 1) {
+      const fam = modelFamilies[i];
+      if (fam.groupName && fam.groupName !== lastGroupName) {
+        lastGroupName = fam.groupName;
+        itemsHtml.push(`<div class="ag-cr-es-bc-dd-group">${escapeHtml(fam.groupName)}</div>`);
+      }
+      const isActive = broadcastModelFamily === fam.familyKey;
+      const ico = fam.iconUri ? `<img class="ag-cr-es-bc-model-ico" src="${escapeHtml(fam.iconUri)}" alt="" />` : '';
+      const tag = fam.tagTitle ? `<span class="ag-cr-es-bc-dd-tag">${escapeHtml(fam.tagTitle)}</span>` : '';
+      const effortCountHint = fam.efforts.length > 0
+        ? `<span class="ag-cr-es-bc-dd-sub">${fam.efforts.map((e) => extraSendCore.formatEffortDisplayLabel(e.effortKey, activeLocale)).join(' · ')}</span>`
+        : '';
+      itemsHtml.push(`
+        <button type="button" class="ag-cr-es-bc-dd-item${isActive ? ' is-active' : ''}" data-es-bc-pick-model="${escapeHtml(fam.familyKey)}">
+          ${ico}
+          <span class="ag-cr-es-bc-dd-main">
+            <span class="ag-cr-es-bc-dd-title">${escapeHtml(fam.displayName)}${tag}</span>
+            ${effortCountHint}
+          </span>
+          <span class="ag-cr-es-bc-dd-check">${isActive ? ICON_CHECK : ''}</span>
+        </button>
+      `);
+    }
+    modelMenuHtml = `<div class="ag-cr-es-bc-dd-menu is-model-menu">${itemsHtml.join('')}</div>`;
+  }
+
+  // Селектор планировщика (показывается только если выбрана модель Orchestrator).
+  let plannerControlHtml = '';
+  if (family?.isOrchestrator && family.planners.length > 0) {
+    const plannerBtnLabel = planner ? planner.displayName : family.planners[0].displayName;
+    const plannerMenuOpen = broadcastOpenDropdown === 'planner';
+    let plannerMenuHtml = '';
+    if (plannerMenuOpen) {
+      const pItems = family.planners.map((p) => {
+        const isActive = planner && planner.familyKey === p.familyKey;
+        return `
+          <button type="button" class="ag-cr-es-bc-dd-item${isActive ? ' is-active' : ''}" data-es-bc-pick-planner="${escapeHtml(p.familyKey)}">
+            <span class="ag-cr-es-bc-dd-main"><span class="ag-cr-es-bc-dd-title">${escapeHtml(p.displayName)}</span></span>
+            <span class="ag-cr-es-bc-dd-check">${isActive ? ICON_CHECK : ''}</span>
+          </button>
+        `;
+      }).join('');
+      plannerMenuHtml = `<div class="ag-cr-es-bc-dd-menu">${pItems}</div>`;
+    }
+    plannerControlHtml = `
+      <div class="ag-cr-es-bc-dd-wrap">
+        <button type="button" class="ag-cr-es-bc-pill-btn${plannerMenuOpen ? ' is-open' : ''}" data-es-bc-dd="planner" title="${escapeHtml(tr('Модель планировщика', 'Planner model'))}">
+          <span>${escapeHtml(plannerBtnLabel)}</span>
+          ${ICON_CHEVRON_DOWN}
+        </button>
+        ${plannerMenuHtml}
+      </div>
+    `;
+  }
+
+  // Селектор уровня размышления (динамически показывает ТОЛЬКО реальные уровни выбранной модели!).
+  let effortControlHtml = '';
+  if (supportsEffort && effortKeys.length > 0) {
+    const effortBtnLabel = broadcastEffort === 'keep'
+      ? tr('Уровень: как в чате', 'Effort: keep')
+      : extraSendCore.formatEffortDisplayLabel(broadcastEffort, activeLocale);
+    const effortMenuOpen = broadcastOpenDropdown === 'effort';
+    let effortMenuHtml = '';
+    if (effortMenuOpen) {
+      const eItems = effortKeys.map((key) => {
+        const isActive = broadcastEffort === key;
+        const label = extraSendCore.formatEffortDisplayLabel(key, activeLocale);
+        return `
+          <button type="button" class="ag-cr-es-bc-dd-item${isActive ? ' is-active' : ''}" data-es-bc-pick-effort="${escapeHtml(key)}">
+            <span class="ag-cr-es-bc-dd-main"><span class="ag-cr-es-bc-dd-title">${escapeHtml(label)}</span></span>
+            <span class="ag-cr-es-bc-dd-check">${isActive ? ICON_CHECK : ''}</span>
+          </button>
+        `;
+      }).join('');
+      effortMenuHtml = `<div class="ag-cr-es-bc-dd-menu is-effort-menu">${eItems}</div>`;
+    }
+    effortControlHtml = `
+      <div class="ag-cr-es-bc-dd-wrap">
+        <button type="button" class="ag-cr-es-bc-pill-btn${effortMenuOpen ? ' is-open' : ''}${broadcastEffort !== 'keep' ? ' is-set' : ''}" data-es-bc-dd="effort" title="${escapeHtml(tr('Уровень размышления', 'Reasoning effort'))}">
+          <span>${escapeHtml(effortBtnLabel)}</span>
+          ${ICON_CHEVRON_DOWN}
+        </button>
+        ${effortMenuHtml}
+      </div>
+    `;
+  }
+
+  return `
+    <div class="ag-cr-es-bc-model-bar">
+      <div class="ag-cr-es-bc-dd-wrap">
+        <button type="button" class="ag-cr-es-bc-pill-btn${modelMenuOpen ? ' is-open' : ''}${broadcastModelFamily !== 'keep' ? ' is-set' : ''}" data-es-bc-dd="model" title="${escapeHtml(tr('Модель для выбранных чатов', 'Model for selected chats'))}">
+          ${modelIconHtml}
+          <span>${escapeHtml(modelBtnLabel)}</span>
+          ${ICON_CHEVRON_DOWN}
+        </button>
+        ${modelMenuHtml}
+      </div>
+      ${plannerControlHtml}
+      ${effortControlHtml}
+    </div>
+  `;
+}
+
+// Формирует HTML-секцию режима доставки внутри окна мультирассылки ('now' | 'quota-reset' | 'timer').
+function buildBroadcastDeliverySectionHtml() {
+  const modes = [
+    { key: 'now', label: tr('Сейчас', 'Now') },
+    { key: 'quota-reset', label: tr('При лимитах', 'On limits') },
+    { key: 'timer', label: tr('Через время', 'Later') },
+  ];
+  const tabsHtml = modes.map((modeInfo) => {
+    const activeClass = broadcastDeliveryMode === modeInfo.key ? ' is-active' : '';
+    return `<button type="button" class="ag-cr-es-bc-seg-btn${activeClass}" data-es-bc-dmode="${modeInfo.key}">${escapeHtml(modeInfo.label)}</button>`;
+  }).join('');
+
+  let extraBodyHtml = '';
+  if (broadcastDeliveryMode === 'now') {
+    const nativeQueueOn = isNativeQueueEnabled();
+    const unifyOn = settings.unifyNativeQueue !== false;
+    let queueNote = tr(
+      'Свободные чаты стартуют сразу в фоне; занятые без очереди получат сообщение мгновенно.',
+      'Idle chats start immediately in the background; busy chats without a queue receive it immediately.'
+    );
+    if (unifyOn && nativeQueueOn) {
+      queueNote = tr(
+        'Свободные чаты стартуют сразу, занятые — в нативную очередь Antigravity, с очередью Extra Send — в её хвост.',
+        'Idle chats start immediately, busy chats join Antigravity’s native queue, and Extra Send queues append in FIFO order.'
+      );
+    }
+    extraBodyHtml = `<div class="ag-cr-es-bc-subhint">${escapeHtml(queueNote)}</div>`;
+  } else if (broadcastDeliveryMode === 'quota-reset') {
+    const thresholds = extraSendCore.resolveQuotaThresholds(settings);
+    const fiveTag = formatWindowTag('5h', activeLocale);
+    const weekTag = formatWindowTag('weekly', activeLocale);
+    const quotaNote = tr(
+      `Проверит пороги (${fiveTag} ≥ ${thresholds.t5h}%, ${weekTag} ≥ ${thresholds.t7d}%) для каждого чата: ниже — ждёт сброса, выше — отправит сразу.`,
+      `Checks thresholds (${fiveTag} ≥ ${thresholds.t5h}%, ${weekTag} ≥ ${thresholds.t7d}%) per chat: below waits for reset; above sends now.`
+    );
+    extraBodyHtml = `<div class="ag-cr-es-bc-subhint">${escapeHtml(quotaNote)}</div>`;
+  } else if (broadcastDeliveryMode === 'timer') {
+    const presets = extraSendCore.parsePresetString(settings.quickPresets, activeLocale);
+    const currentDelayMs = getBroadcastRelativeDelayMs();
+    const preview = buildBroadcastTimerPreviewState(Date.now());
+    const presetsHtml = presets.map((preset) => {
+      const activeClass = broadcastTimerTab === 'relative' && currentDelayMs === preset.ms ? ' is-active' : '';
+      return `<button type="button" class="ag-cr-es-preset-btn${activeClass}" data-es-bc-preset="${preset.ms}">+${escapeHtml(preset.label)}</button>`;
+    }).join('');
+    const relActive = broadcastTimerTab === 'relative' ? ' is-active' : '';
+    const clkActive = broadcastTimerTab === 'clock' ? ' is-active' : '';
+    const timerInputs = broadcastTimerTab === 'relative'
+      ? `<div class="ag-cr-es-presets">${presetsHtml}</div>
+         <div class="ag-cr-es-num-grid">
+           <div class="ag-cr-es-num-field">
+             <label>${escapeHtml(tr('Часы', 'Hours'))}</label>
+             <input type="number" class="ag-cr-es-input" data-es-bc-field="rel-h" min="0" max="${MAX_RELATIVE_HOURS}" value="${broadcastRelativeHours}">
+           </div>
+           <div class="ag-cr-es-num-field">
+             <label>${escapeHtml(tr('Минуты', 'Minutes'))}</label>
+             <input type="number" class="ag-cr-es-input" data-es-bc-field="rel-m" min="0" max="${MAX_RELATIVE_MINUTES}" value="${broadcastRelativeMinutes}">
+           </div>
+           <div class="ag-cr-es-num-field">
+             <label>${escapeHtml(tr('Секунды', 'Seconds'))}</label>
+             <input type="number" class="ag-cr-es-input" data-es-bc-field="rel-s" min="0" max="${MAX_RELATIVE_SECONDS}" value="${broadcastRelativeSeconds}">
+           </div>
+         </div>`
+      : `<div class="ag-cr-es-clock-row">
+           <input type="time" class="ag-cr-es-input" data-es-bc-field="clock" value="${escapeHtml(broadcastClockValue)}">
+         </div>`;
+    extraBodyHtml = `
+      <div class="ag-cr-es-bc-timer-box">
+        <div class="ag-cr-es-tabs">
+          <button type="button" class="ag-cr-es-tab${relActive}" data-es-bc-ttab="relative">${escapeHtml(tr('Через время', 'After delay'))}</button>
+          <button type="button" class="ag-cr-es-tab${clkActive}" data-es-bc-ttab="clock">${escapeHtml(tr('В точное время', 'At exact time'))}</button>
+        </div>
+        ${timerInputs}
+        <div class="ag-cr-es-hint-box" data-es-bc-tpreview="1">${preview.html}</div>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="ag-cr-es-bc-section">
+      <div class="ag-cr-es-bc-label">${escapeHtml(tr('Когда отправить', 'Delivery mode'))}</div>
+      <div class="ag-cr-es-bc-seg">${tabsHtml}</div>
+      ${extraBodyHtml}
+    </div>
+  `;
+}
+
+// Вычисляет текст и доступность главной кнопки отправки в модальном окне мультирассылки.
+function computeBroadcastSubmitButtonState() {
+  const selectedCount = broadcastSelectedIds.size;
+  const isTimerValid = broadcastDeliveryMode !== 'timer' || buildBroadcastTimerPreviewState(Date.now()).targetMs > 0;
+  const isDisabled = isBroadcastSending || selectedCount === 0 || !hasBroadcastPayload() || !isTimerValid;
+
+  let label = tr(`Отправить (${selectedCount})`, `Send (${selectedCount})`);
+  if (broadcastDeliveryMode === 'timer') {
+    label = tr(`Запланировать (${selectedCount})`, `Schedule (${selectedCount})`);
+  } else if (broadcastDeliveryMode === 'quota-reset') {
+    label = tr(`При лимитах (${selectedCount})`, `Send on limits (${selectedCount})`);
+  }
+  return { isDisabled, label };
+}
+
+// Точечно обновляет кнопку отправки и предпросмотр таймера, не трогая поля ввода и скролл списка.
+function updateBroadcastControlsInPlace() {
+  if (!broadcastModalElement || !isBroadcastModalOpen) {
+    return;
+  }
+  const submitButton = broadcastModalElement.querySelector('[data-es-bc-act="submit"]');
+  const submitState = computeBroadcastSubmitButtonState();
+  if (submitButton) {
+    submitButton.disabled = submitState.isDisabled;
+    submitButton.textContent = submitState.label;
+  }
+  if (broadcastDeliveryMode === 'timer') {
+    const previewEl = broadcastModalElement.querySelector('[data-es-bc-tpreview="1"]');
+    if (previewEl) {
+      previewEl.innerHTML = buildBroadcastTimerPreviewState(Date.now()).html;
+    }
+  }
+}
+
+// Точечно обновляет верхнюю ленту вложений НАД полем ввода, не сбрасывая фокус и текст.
+function refreshBroadcastComposerAttachmentsInPlace() {
+  if (!broadcastModalElement || !isBroadcastModalOpen) {
+    return;
+  }
+  const attHost = broadcastModalElement.querySelector('[data-es-bc-att-host="1"]');
+  if (attHost) {
+    attHost.innerHTML = buildBroadcastAttachmentsAboveHtml();
+  }
+  updateBroadcastControlsInPlace();
+}
+
+// Точечно перерисовывает дерево проектов, группы и счётчик выбранных, сохраняя скролл и фокус поиска.
+function refreshBroadcastChatsSectionInPlace() {
+  if (!broadcastModalElement || !isBroadcastModalOpen) {
+    return;
+  }
+  const catalog = listAvailableBroadcastChats();
+  const availableIdSet = new Set(catalog.chats.map((chat) => chat.cascadeId));
+  const listContainer = broadcastModalElement.querySelector('[data-es-bc-list="1"]');
+  const groupsHost = broadcastModalElement.querySelector('[data-es-bc-groups="1"]');
+  const countBadge = broadcastModalElement.querySelector('[data-es-bc-selected-count="1"]');
+  const savedScrollTop = listContainer ? listContainer.scrollTop : 0;
+
+  if (groupsHost) {
+    groupsHost.innerHTML = buildBroadcastGroupsBarHtml(availableIdSet);
+  }
+  if (listContainer) {
+    listContainer.innerHTML = buildBroadcastProjectTreeHtml(catalog);
+    listContainer.scrollTop = savedScrollTop;
+  }
+  if (countBadge) {
+    countBadge.textContent = tr(`Выбрано: ${broadcastSelectedIds.size}`, `Selected: ${broadcastSelectedIds.size}`);
+  }
+  updateBroadcastControlsInPlace();
+}
+
+// Полностью перерисовывает модальное окно мультирассылки.
+function renderBroadcastModal() {
+  if (!broadcastModalElement || !isBroadcastModalOpen) {
+    return;
+  }
+  const existingList = broadcastModalElement.querySelector('[data-es-bc-list="1"]');
+  const savedScrollTop = existingList ? existingList.scrollTop : 0;
+  const catalog = listAvailableBroadcastChats();
+  const availableIdSet = new Set(catalog.chats.map((chat) => chat.cascadeId));
+
+  // Убираем из текущего выделения только реально удалённые чаты.
+  for (const selectedId of Array.from(broadcastSelectedIds)) {
+    if (!availableIdSet.has(selectedId)) {
+      broadcastSelectedIds.delete(selectedId);
+    }
+  }
+
+  const clearSelectionBtnHtml = `<button type="button" class="ag-cr-es-bc-quick-btn" data-es-bc-act="clear-selection">${escapeHtml(tr('Снять все', 'Clear'))}</button>`;
+  const clearComposerCheckboxHtml = wasBroadcastDraftFromComposer
+    ? `<label class="ag-cr-es-bc-checkbox-row">
+         <input type="checkbox" data-es-bc-field="clear-composer" ${broadcastClearComposer ? 'checked' : ''}>
+         <span>${escapeHtml(tr('Очистить поле ввода текущего чата после рассылки', 'Clear current chat input after broadcast'))}</span>
+       </label>`
+    : '';
+  const submitState = computeBroadcastSubmitButtonState();
+  const titleText = tr('Отправить в несколько чатов', 'Send to multiple chats');
+  const closeTitle = tr('Закрыть', 'Close');
+  const searchPlaceholder = tr('Поиск чата или проекта…', 'Search chat or project…');
+  const draftPlaceholder = tr('Введите или вставьте сообщение (поддерживается Ctrl+V для скриншотов)…', 'Enter or paste a message (Ctrl+V works for screenshots)…');
+  const attachTitle = tr('Прикрепить фото или файл', 'Attach image or file');
+  const cancelLabel = tr('Отмена', 'Cancel');
+
+  broadcastModalElement.innerHTML = `
+    <div class="ag-cr-es-bc-dialog" role="dialog" aria-modal="true" aria-label="${escapeHtml(titleText)}">
+      <div class="ag-cr-es-menu-head">
+        <div class="ag-cr-es-menu-title-wrap">
+          <span class="ag-cr-es-bc-head-icon">${ICON_BROADCAST}</span>
+          <span class="ag-cr-es-menu-title">${escapeHtml(titleText)}</span>
+        </div>
+        <button type="button" class="ag-cr-es-menu-close" data-es-bc-act="close" title="${escapeHtml(closeTitle)}">${ICON_CLOSE}</button>
+      </div>
+
+      <div class="ag-cr-es-bc-body">
+        <div class="ag-cr-es-bc-section">
+          <div class="ag-cr-es-bc-toolbar">
+            <div class="ag-cr-es-bc-search-wrap">
+              ${ICON_SEARCH}
+              <input type="text" class="ag-cr-es-bc-search-input" data-es-bc-field="search" placeholder="${escapeHtml(searchPlaceholder)}" value="${escapeHtml(broadcastSearchQuery)}">
+            </div>
+            <div class="ag-cr-es-bc-quick-actions">
+              ${clearSelectionBtnHtml}
+            </div>
+          </div>
+          <div data-es-bc-groups="1">${buildBroadcastGroupsBarHtml(availableIdSet)}</div>
+          <div class="ag-cr-es-bc-list" data-es-bc-list="1">${buildBroadcastProjectTreeHtml(catalog)}</div>
+        </div>
+
+        <div class="ag-cr-es-bc-section">
+          <div class="ag-cr-es-bc-composer" data-es-bc-dropzone="1">
+            <div data-es-bc-att-host="1">${buildBroadcastAttachmentsAboveHtml()}</div>
+            <textarea class="ag-cr-es-bc-composer-textarea" data-es-bc-field="draft" placeholder="${escapeHtml(draftPlaceholder)}">${escapeHtml(broadcastDraftText)}</textarea>
+            <div class="ag-cr-es-bc-composer-bar">
+              <div class="ag-cr-es-bc-composer-left">
+                <button type="button" class="ag-cr-es-bc-attach-btn" data-es-bc-act="pick-files" title="${escapeHtml(attachTitle)}">${ICON_PLUS}</button>
+                <input type="file" multiple class="ag-cr-es-bc-file-input" data-es-bc-field="file-picker" tabindex="-1" />
+              </div>
+              <div class="ag-cr-es-bc-composer-right">
+                ${buildBroadcastNativeModelControlsHtml(catalog.modelFamilies)}
+              </div>
+            </div>
+          </div>
+          ${clearComposerCheckboxHtml}
+        </div>
+
+        ${buildBroadcastDeliverySectionHtml()}
+      </div>
+
+      <div class="ag-cr-es-bc-footer">
+        <span class="ag-cr-es-bc-selected-cnt" data-es-bc-selected-count="1">${escapeHtml(tr(`Выбрано: ${broadcastSelectedIds.size}`, `Selected: ${broadcastSelectedIds.size}`))}</span>
+        <div class="ag-cr-es-bc-footer-btns">
+          <button type="button" class="ag-cr-es-btn ag-cr-es-bc-btn-auto" data-es-bc-act="close">${escapeHtml(cancelLabel)}</button>
+          <button type="button" class="ag-cr-es-btn is-primary ag-cr-es-bc-btn-auto" data-es-bc-act="submit" ${submitState.isDisabled ? 'disabled' : ''}>${escapeHtml(submitState.label)}</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  const restoredList = broadcastModalElement.querySelector('[data-es-bc-list="1"]');
+  if (restoredList && savedScrollTop > 0) {
+    restoredList.scrollTop = savedScrollTop;
+  }
+}
+
+// Сохраняет текущую выборку чатов как именованный пресет-группу.
+function commitNewBroadcastGroup() {
+  const cleanName = String(broadcastNewGroupName || '').trim().slice(0, MAX_BROADCAST_GROUP_NAME_LENGTH);
+  const selectedIds = Array.from(broadcastSelectedIds).filter((id) => id && id !== HOME_CHAT_ID);
+  if (!cleanName) {
+    showToast(tr('Введите название группы', 'Enter a group name'), 'warn', 2000);
+    return;
+  }
+  if (selectedIds.length === 0) {
+    showToast(tr('Выберите хотя бы один чат', 'Select at least one chat'), 'warn', 2000);
+    return;
+  }
+  const existingIdx = broadcastGroups.findIndex(
+    (group) => group.name.toLowerCase() === cleanName.toLowerCase()
+  );
+  if (existingIdx >= 0) {
+    broadcastGroups[existingIdx] = { ...broadcastGroups[existingIdx], name: cleanName, chatIds: selectedIds };
+  } else {
+    broadcastGroups.push({
+      id: `grp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: cleanName,
+      chatIds: selectedIds,
+    });
+  }
+  broadcastGroups = extraSendCore.sanitizeBroadcastGroups(broadcastGroups);
+  isCreatingBroadcastGroup = false;
+  broadcastNewGroupName = '';
+  persistQueue();
+  refreshBroadcastChatsSectionInPlace();
+  showToast(
+    tr(`Группа «${cleanName}» сохранена (${selectedIds.length})`, `Group "${cleanName}" saved (${selectedIds.length})`),
+    'success',
+    2200
+  );
+}
+
+// Обрабатывает выбор в нативных выпадающих меню Модели / Планировщика / Уровня размышления.
+function handleBroadcastDropdownClick(event) {
+  const pickModelBtn = event.target?.closest?.('[data-es-bc-pick-model]');
+  if (pickModelBtn) {
+    const nextFamily = pickModelBtn.getAttribute('data-es-bc-pick-model') || 'keep';
+    broadcastModelFamily = nextFamily;
+    broadcastOpenDropdown = '';
+    const { modelFamilies } = readLiveModelCatalog();
+    if (nextFamily === 'orchestrator') {
+      const orchFam = modelFamilies.find((f) => f.isOrchestrator);
+      if (orchFam && orchFam.planners.length > 0 && !orchFam.planners.some((p) => p.familyKey === broadcastPlannerFamily)) {
+        broadcastPlannerFamily = orchFam.planners[0].familyKey;
+      }
+    }
+    reconcileBroadcastEffortForModel(modelFamilies);
+    renderBroadcastModal();
+    return true;
+  }
+
+  const pickPlannerBtn = event.target?.closest?.('[data-es-bc-pick-planner]');
+  if (pickPlannerBtn) {
+    broadcastPlannerFamily = pickPlannerBtn.getAttribute('data-es-bc-pick-planner') || '';
+    broadcastOpenDropdown = '';
+    reconcileBroadcastEffortForModel(readLiveModelCatalog().modelFamilies);
+    renderBroadcastModal();
+    return true;
+  }
+
+  const pickEffortBtn = event.target?.closest?.('[data-es-bc-pick-effort]');
+  if (pickEffortBtn) {
+    broadcastEffort = pickEffortBtn.getAttribute('data-es-bc-pick-effort') || 'keep';
+    broadcastOpenDropdown = '';
+    renderBroadcastModal();
+    return true;
+  }
+
+  const toggleDdBtn = event.target?.closest?.('[data-es-bc-dd]');
+  if (toggleDdBtn) {
+    const ddKey = toggleDdBtn.getAttribute('data-es-bc-dd') || '';
+    broadcastOpenDropdown = broadcastOpenDropdown === ddKey ? '' : ddKey;
+    renderBroadcastModal();
+    return true;
+  }
+
+  if (broadcastOpenDropdown && !event.target?.closest?.('.ag-cr-es-bc-dd-wrap')) {
+    broadcastOpenDropdown = '';
+    renderBroadcastModal();
+  }
+  return false;
+}
+
+// Обрабатывает клики внутри модального окна мультирассылки.
+function handleBroadcastModalClick(event) {
+  if (event.target === broadcastModalElement) {
+    closeBroadcastModal();
+    return;
+  }
+  event.stopPropagation();
+
+  if (handleBroadcastDropdownClick(event)) {
+    return;
+  }
+
+  const deliveryButton = event.target?.closest?.('[data-es-bc-dmode]');
+  if (deliveryButton) {
+    broadcastDeliveryMode = deliveryButton.getAttribute('data-es-bc-dmode') || 'now';
+    renderBroadcastModal();
+    return;
+  }
+
+  const timerTabButton = event.target?.closest?.('[data-es-bc-ttab]');
+  if (timerTabButton) {
+    broadcastTimerTab = timerTabButton.getAttribute('data-es-bc-ttab') === 'clock' ? 'clock' : 'relative';
+    renderBroadcastModal();
+    return;
+  }
+
+  const presetButton = event.target?.closest?.('[data-es-bc-preset]');
+  if (presetButton) {
+    const durationMs = Number(presetButton.getAttribute('data-es-bc-preset') || 0);
+    if (durationMs >= MIN_RELATIVE_DELAY_MS) {
+      const totalSeconds = Math.round(durationMs / 1000);
+      broadcastRelativeHours = Math.floor(totalSeconds / 3600);
+      broadcastRelativeMinutes = Math.floor((totalSeconds % 3600) / 60);
+      broadcastRelativeSeconds = totalSeconds % 60;
+      broadcastTimerTab = 'relative';
+      renderBroadcastModal();
+    }
+    return;
+  }
+
+  const actionEl = event.target?.closest?.('[data-es-bc-act]');
+  if (!actionEl) {
+    return;
+  }
+  const actionName = actionEl.getAttribute('data-es-bc-act');
+
+  if (actionName === 'close') {
+    closeBroadcastModal();
+    return;
+  }
+  if (actionName === 'submit') {
+    void executeBroadcastSend();
+    return;
+  }
+  if (actionName === 'pick-files') {
+    const fileInput = broadcastModalElement?.querySelector('[data-es-bc-field="file-picker"]');
+    fileInput?.click();
+    return;
+  }
+  if (actionName === 'rm-media') {
+    const idx = parseInt(actionEl.getAttribute('data-es-bc-idx') || '-1', 10);
+    if (idx >= 0 && idx < broadcastLiveMedia.length) {
+      broadcastLiveMedia.splice(idx, 1);
+      refreshBroadcastComposerAttachmentsInPlace();
+    }
+    return;
+  }
+  if (actionName === 'zoom-media') {
+    const idx = parseInt(actionEl.getAttribute('data-es-bc-idx') || '0', 10);
+    openLightboxForMediaList(broadcastLiveMedia, idx);
+    return;
+  }
+  if (actionName === 'rm-comments') {
+    broadcastReviewComments = null;
+    refreshBroadcastComposerAttachmentsInPlace();
+    return;
+  }
+  if (actionName === 'rm-context') {
+    broadcastAttachedContext = null;
+    refreshBroadcastComposerAttachmentsInPlace();
+    return;
+  }
+  if (actionName === 'rm-mentions') {
+    broadcastLexicalStateJson = null;
+    refreshBroadcastComposerAttachmentsInPlace();
+    return;
+  }
+  if (actionName === 'toggle-folder-select') {
+    const projectId = actionEl.getAttribute('data-es-bc-pid') || '';
+    const catalog = listAvailableBroadcastChats();
+    const folder = catalog.projectGroups.find((g) => g.projectId === projectId);
+    if (!folder) {
+      return;
+    }
+    const nonCurrent = folder.chats.filter((c) => !c.isCurrentChat);
+    const targets = nonCurrent.length > 0 ? nonCurrent : folder.chats;
+    const isAllSelected = targets.length > 0 && targets.every((c) => broadcastSelectedIds.has(c.cascadeId));
+    if (isAllSelected) {
+      folder.chats.forEach((c) => broadcastSelectedIds.delete(c.cascadeId));
+    } else {
+      targets.forEach((c) => broadcastSelectedIds.add(c.cascadeId));
+    }
+    refreshBroadcastChatsSectionInPlace();
+    return;
+  }
+  if (actionName === 'toggle-folder') {
+    const projectId = actionEl.getAttribute('data-es-bc-pid') || '';
+    if (broadcastExpandedProjects.has(projectId)) {
+      broadcastExpandedProjects.delete(projectId);
+    } else {
+      broadcastExpandedProjects.add(projectId);
+    }
+    refreshBroadcastChatsSectionInPlace();
+    return;
+  }
+  if (actionName === 'toggle-chat') {
+    const chatId = actionEl.getAttribute('data-es-bc-cid');
+    if (chatId) {
+      if (broadcastSelectedIds.has(chatId)) {
+        broadcastSelectedIds.delete(chatId);
+      } else {
+        broadcastSelectedIds.add(chatId);
+      }
+      refreshBroadcastChatsSectionInPlace();
+    }
+    return;
+  }
+  if (actionName === 'clear-selection') {
+    broadcastSelectedIds.clear();
+    refreshBroadcastChatsSectionInPlace();
+    return;
+  }
+  if (actionName === 'delete-group') {
+    const groupId = actionEl.getAttribute('data-es-bc-gid');
+    broadcastGroups = broadcastGroups.filter((group) => group.id !== groupId);
+    persistQueue();
+    refreshBroadcastChatsSectionInPlace();
+    return;
+  }
+  if (actionName === 'toggle-group') {
+    const groupId = actionEl.getAttribute('data-es-bc-gid');
+    const group = broadcastGroups.find((entry) => entry.id === groupId);
+    if (!group) {
+      return;
+    }
+    const catalog = listAvailableBroadcastChats();
+    const availableIdSet = new Set(catalog.chats.map((chat) => chat.cascadeId));
+    const validIds = group.chatIds.filter((id) => availableIdSet.has(id));
+    const isAllSelected = validIds.length > 0 && validIds.every((id) => broadcastSelectedIds.has(id));
+    if (isAllSelected) {
+      validIds.forEach((id) => broadcastSelectedIds.delete(id));
+    } else {
+      validIds.forEach((id) => broadcastSelectedIds.add(id));
+    }
+    refreshBroadcastChatsSectionInPlace();
+    return;
+  }
+  if (actionName === 'start-save-group') {
+    isCreatingBroadcastGroup = true;
+    broadcastNewGroupName = '';
+    refreshBroadcastChatsSectionInPlace();
+    const nameInput = broadcastModalElement?.querySelector('[data-es-bc-field="group-name"]');
+    nameInput?.focus();
+    return;
+  }
+  if (actionName === 'cancel-group') {
+    isCreatingBroadcastGroup = false;
+    broadcastNewGroupName = '';
+    refreshBroadcastChatsSectionInPlace();
+    return;
+  }
+  if (actionName === 'save-group') {
+    commitNewBroadcastGroup();
+  }
+}
+
+// Обрабатывает ввод текста, поиска, выбор файлов, настроек таймера и имени новой группы в окне мультирассылки.
+function handleBroadcastModalInput(event) {
+  const fieldName = event.target?.getAttribute?.('data-es-bc-field');
+  if (!fieldName) {
+    return;
+  }
+  if (fieldName === 'file-picker') {
+    const files = event.target.files;
+    if (files && files.length > 0) {
+      void addFilesToBroadcastMedia(files);
+    }
+    event.target.value = '';
+    return;
+  }
+  if (fieldName === 'search') {
+    broadcastSearchQuery = event.target.value;
+    refreshBroadcastChatsSectionInPlace();
+    return;
+  }
+  if (fieldName === 'draft') {
+    broadcastDraftText = event.target.value;
+    updateBroadcastControlsInPlace();
+    return;
+  }
+  if (fieldName === 'group-name') {
+    broadcastNewGroupName = event.target.value;
+    return;
+  }
+  if (fieldName === 'clear-composer') {
+    broadcastClearComposer = Boolean(event.target.checked);
+    return;
+  }
+  if (fieldName === 'rel-h') {
+    broadcastRelativeHours = Math.max(0, Math.min(MAX_RELATIVE_HOURS, parseInt(event.target.value, 10) || 0));
+    updateBroadcastControlsInPlace();
+    return;
+  }
+  if (fieldName === 'rel-m') {
+    broadcastRelativeMinutes = Math.max(0, Math.min(MAX_RELATIVE_MINUTES, parseInt(event.target.value, 10) || 0));
+    updateBroadcastControlsInPlace();
+    return;
+  }
+  if (fieldName === 'rel-s') {
+    broadcastRelativeSeconds = Math.max(0, Math.min(MAX_RELATIVE_SECONDS, parseInt(event.target.value, 10) || 0));
+    updateBroadcastControlsInPlace();
+    return;
+  }
+  if (fieldName === 'clock') {
+    broadcastClockValue = event.target.value;
+    updateBroadcastControlsInPlace();
+  }
+}
+
+// Обрабатывает вставку изображений (Ctrl+V) прямо в композер мультирассылки.
+function handleBroadcastModalPaste(event) {
+  const clipboardItems = event.clipboardData?.items;
+  if (!clipboardItems || clipboardItems.length === 0) {
+    return;
+  }
+  const pastedFiles = [];
+  for (let i = 0; i < clipboardItems.length; i += 1) {
+    const item = clipboardItems[i];
+    if (item && item.kind === 'file') {
+      const file = item.getAsFile();
+      if (file) {
+        pastedFiles.push(file);
+      }
+    }
+  }
+  if (pastedFiles.length > 0) {
+    event.preventDefault();
+    void addFilesToBroadcastMedia(pastedFiles);
+  }
+}
+
+// Обрабатывает Escape, Enter для сохранения группы и Ctrl+Enter для отправки внутри окна мультирассылки.
+function handleBroadcastModalKeydown(event) {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    event.stopPropagation();
+    if (lightboxElement) {
+      closeImageLightbox();
+    } else if (broadcastOpenDropdown) {
+      broadcastOpenDropdown = '';
+      renderBroadcastModal();
+    } else if (isCreatingBroadcastGroup) {
+      isCreatingBroadcastGroup = false;
+      broadcastNewGroupName = '';
+      refreshBroadcastChatsSectionInPlace();
+    } else {
+      closeBroadcastModal();
+    }
+    return;
+  }
+  if (event.key === 'Enter' && event.target?.getAttribute?.('data-es-bc-field') === 'group-name') {
+    event.preventDefault();
+    event.stopPropagation();
+    commitNewBroadcastGroup();
+    return;
+  }
+  if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+    event.preventDefault();
+    event.stopPropagation();
+    void executeBroadcastSend();
+  }
+}
+
+// Открывает модальное окно мультирассылки, восстанавливая нативное дерево проектов, все вложения и модель/усилие.
+function openBroadcastModal(draftText = '', isFromComposer = false, capturedSnapshot = null) {
+  if (isDisposed) {
+    return;
+  }
+  closeRadialMenu(true);
+  closePopover(true);
+
+  broadcastDraftText = String(draftText || '');
+  broadcastOriginalText = broadcastDraftText;
+  broadcastCapturedSnapshot = capturedSnapshot || null;
+
+  // Переносим в окно мультирассылки ВСЕ вложения текущего композера: фото, файлы, комментарии, контекст, @упоминания.
+  const rawMedia = capturedSnapshot?.liveMedia?.length
+    ? capturedSnapshot.liveMedia
+    : (capturedSnapshot?.attachments?.media || []);
+  broadcastLiveMedia = rawMedia.map((mediaItem) => {
+    const normalized = normalizeProtoMediaObject(mediaItem);
+    if (normalized) {
+      normalized.previewDataUrl = resolveSerializedThumbDataUrl(mediaItem);
+    }
+    return normalized;
+  }).filter(Boolean);
+  broadcastReviewComments = capturedSnapshot?.attachments?.reviewComments || null;
+  broadcastAttachedContext = capturedSnapshot?.attachments?.attachedContext || null;
+  broadcastLexicalStateJson = capturedSnapshot?.attachments?.lexicalStateJson || null;
+
+  wasBroadcastDraftFromComposer = Boolean(isFromComposer && hasBroadcastPayload());
+  broadcastClearComposer = true;
+  broadcastSearchQuery = '';
+  broadcastOpenDropdown = '';
+  isCreatingBroadcastGroup = false;
+  broadcastNewGroupName = '';
+
+  const catalog = listAvailableBroadcastChats();
+  const availableIdSet = new Set(catalog.chats.map((chat) => chat.cascadeId));
+  broadcastSelectedIds = new Set(lastBroadcastPrefs.chatIds.filter((id) => availableIdSet.has(id)));
+  broadcastExpandedProjects = new Set();
+  if (catalog.activeProjectId) {
+    broadcastExpandedProjects.add(catalog.activeProjectId);
+  } else if (catalog.projectGroups.length > 0) {
+    broadcastExpandedProjects.add(catalog.projectGroups[0].projectId);
+  }
+
+  broadcastModelFamily = lastBroadcastPrefs.modelFamily || 'keep';
+  broadcastPlannerFamily = lastBroadcastPrefs.plannerFamily || '';
+  broadcastEffort = lastBroadcastPrefs.effort || 'keep';
+  reconcileBroadcastEffortForModel(catalog.modelFamilies);
+
+  broadcastDeliveryMode = lastBroadcastPrefs.deliveryMode || 'now';
+  broadcastTimerTab = 'relative';
+
+  const defaultMinutes = Math.max(1, Number(settings.defaultDelayMinutes) || DEFAULT_DELAY_MINUTES);
+  broadcastRelativeHours = Math.floor(defaultMinutes / 60);
+  broadcastRelativeMinutes = defaultMinutes % 60;
+  broadcastRelativeSeconds = 0;
+  broadcastClockValue = formatDefaultClockForMinutes(defaultMinutes);
+  isBroadcastModalOpen = true;
+
+  if (!broadcastModalElement || !broadcastModalElement.isConnected) {
+    broadcastModalElement = document.createElement('div');
+    broadcastModalElement.className = 'ag-cr-es-bc-backdrop';
+    broadcastModalElement.setAttribute('data-ag-cr-owned', '1');
+    broadcastModalElement.addEventListener('click', handleBroadcastModalClick);
+    broadcastModalElement.addEventListener('input', handleBroadcastModalInput);
+    broadcastModalElement.addEventListener('change', handleBroadcastModalInput);
+    broadcastModalElement.addEventListener('keydown', handleBroadcastModalKeydown);
+    broadcastModalElement.addEventListener('paste', handleBroadcastModalPaste);
+    broadcastModalElement.addEventListener('dragover', (event) => {
+      if (event.target?.closest?.('[data-es-bc-dropzone="1"]')) {
+        event.preventDefault();
+        event.target.closest('[data-es-bc-dropzone="1"]')?.classList.add('is-dragover');
+      }
+    });
+    broadcastModalElement.addEventListener('dragleave', (event) => {
+      event.target?.closest?.('[data-es-bc-dropzone="1"]')?.classList.remove('is-dragover');
+    });
+    broadcastModalElement.addEventListener('drop', (event) => {
+      const zone = event.target?.closest?.('[data-es-bc-dropzone="1"]');
+      if (!zone) {
+        return;
+      }
+      event.preventDefault();
+      zone.classList.remove('is-dragover');
+      if (event.dataTransfer?.files?.length) {
+        void addFilesToBroadcastMedia(event.dataTransfer.files);
+      }
+    });
+    document.body.appendChild(broadcastModalElement);
+  }
+  renderBroadcastModal();
+  void broadcastModalElement.offsetWidth;
+  broadcastModalElement.classList.add('is-visible');
+
+  if (!broadcastDraftText.trim()) {
+    const textareaEl = broadcastModalElement.querySelector('[data-es-bc-field="draft"]');
+    textareaEl?.focus();
+  }
+}
+
+// ============================================================================
 // 10. UI: панель очереди над полем ввода (жёстко привязанная к чату)
 // ============================================================================
 
@@ -6097,27 +9684,41 @@ function ensureQueueBarMounted(shouldShow) {
 }
 
 // Формирует бейдж и подзаголовок статуса для одной строки очереди.
-function buildItemStatusView(item, quotaSnapshot, nowMs) {
+function buildItemStatusView(item, quotaSnapshot, nowMs, chatContext = {}) {
   if (item.status === 'missed') {
+    const missedClock = extraSendCore.formatClockLabel(item.sendAt, nowMs, activeLocale);
     return {
-      tag: 'Пропущено',
+      tag: tr('Пропущено', 'Missed'),
       tagClassName: 'is-warn',
-      subtitle: `Было на ${extraSendCore.formatClockLabel(item.sendAt, nowMs)}`,
+      subtitle: tr(`Было на ${missedClock}`, `Scheduled for ${missedClock}`),
     };
   }
   if (item.status === 'failed') {
     return {
-      tag: 'Ошибка',
+      tag: tr('Ошибка', 'Error'),
       tagClassName: 'is-error',
-      subtitle: item.lastError || 'Не удалось отправить',
+      subtitle: item.lastError || tr('Не удалось отправить', 'Failed to send'),
+    };
+  }
+  if (item.mode === 'queue') {
+    const queueEval = extraSendCore.evaluateQueuedItem(item, {
+      nativeQueueCount: chatContext.nativeQueueCount || 0,
+      aheadExtraSendCount: chatContext.aheadPendingCount || 0,
+      isChatRunning: Boolean(chatContext.isChatRunning),
+    }, activeLocale);
+    return {
+      tag: tr('↳ В очереди', '↳ Queued'),
+      tagClassName: 'is-queue',
+      subtitle: item.waitHint || queueEval.statusText,
     };
   }
   if (item.mode === 'timer') {
-    const timerEval = extraSendCore.evaluateScheduledItem(item, settings, nowMs);
+    const timerEval = extraSendCore.evaluateScheduledItem(item, settings, nowMs, activeLocale);
+    const sendClock = extraSendCore.formatClockLabel(item.sendAt, nowMs, activeLocale);
     return {
-      tag: `⏱ ${extraSendCore.formatCountdown(timerEval.remainingMs)}`,
+      tag: `⏱ ${extraSendCore.formatCountdown(timerEval.remainingMs, activeLocale)}`,
       tagClassName: '',
-      subtitle: item.waitHint || `в ${extraSendCore.formatClockLabel(item.sendAt, nowMs)}`,
+      subtitle: item.waitHint || tr(`в ${sendClock}`, `at ${sendClock}`),
     };
   }
 
@@ -6126,14 +9727,15 @@ function buildItemStatusView(item, quotaSnapshot, nowMs) {
     quotaSnapshot,
     settings,
     nowMs,
-    lastPoolSendAt[item.pool] || 0
+    lastPoolSendAt[item.pool] || 0,
+    activeLocale
   );
   if (item.resetConfirmedAt > 0) {
     const busyText = isChatBusy(item.cascadeId)
-      ? 'Ждёт завершения ответа в чате…'
-      : 'Готово к отправке…';
+      ? tr('Ждёт завершения ответа в чате…', 'Waiting for chat response to finish…')
+      : tr('Готово к отправке…', 'Ready to send…');
     return {
-      tag: '⚡ Сброс OK',
+      tag: tr('⚡ Сброс OK', '⚡ Reset OK'),
       tagClassName: 'is-quota',
       subtitle: item.waitHint || busyText,
     };
@@ -6168,22 +9770,26 @@ function renderQueueEditFormHtml(item) {
     const minutesText = String(scheduledDate.getMinutes()).padStart(2, '0');
     clockValue = `${hoursText}:${minutesText}`;
   }
+  const timeLabel = tr('Время:', 'Time:');
   const clockFieldHtml = item.mode === 'timer'
-    ? `<div class="ag-cr-es-clock-row"><span style="font-size:11px;color:var(--muted-foreground);">Время:</span><input type="time" class="ag-cr-es-input" data-es-edit-field="clock" value="${escapeHtml(clockValue)}"></div>`
+    ? `<div class="ag-cr-es-clock-row"><span style="font-size:11px;color:var(--muted-foreground);">${escapeHtml(timeLabel)}</span><input type="time" class="ag-cr-es-input" data-es-edit-field="clock" value="${escapeHtml(clockValue)}"></div>`
     : '';
   const attachmentsEditHtml = renderAttachmentsStripHtml(item.attachments, {
     itemId: item.id,
     allowRemove: true,
     compact: false,
   });
+  const textPlaceholder = tr('Текст сообщения…', 'Message text…');
+  const cancelLabel = tr('Отмена', 'Cancel');
+  const saveLabel = tr('Сохранить', 'Save');
 
   return `<div class="ag-cr-es-qbar-edit" data-es-edit-id="${escapeHtml(item.id)}">
-    <textarea class="ag-cr-es-inline-textarea" data-es-edit-field="text" placeholder="Текст сообщения…">${escapeHtml(item.text)}</textarea>
+    <textarea class="ag-cr-es-inline-textarea" data-es-edit-field="text" placeholder="${escapeHtml(textPlaceholder)}">${escapeHtml(item.text)}</textarea>
     ${attachmentsEditHtml}
     ${clockFieldHtml}
     <div class="ag-cr-es-qbar-edit-row">
-      <button type="button" class="ag-cr-es-btn" data-es-qact="edit-cancel">Отмена</button>
-      <button type="button" class="ag-cr-es-btn is-primary" style="width:auto;" data-es-qact="edit-save" data-es-id="${escapeHtml(item.id)}">Сохранить</button>
+      <button type="button" class="ag-cr-es-btn" data-es-qact="edit-cancel">${escapeHtml(cancelLabel)}</button>
+      <button type="button" class="ag-cr-es-btn is-primary" style="width:auto;" data-es-qact="edit-save" data-es-id="${escapeHtml(item.id)}">${escapeHtml(saveLabel)}</button>
     </div>
   </div>`;
 }
@@ -6194,15 +9800,29 @@ function renderQueueItemRowHtml(item, statusView, itemIndex, totalCount) {
     return renderQueueEditFormHtml(item);
   }
   const previewText = item.text.trim().replace(/\s+/g, ' ');
-  const summary = extraSendCore.summarizeComposerAttachments(item.attachments);
-  const displayTitle = previewText || (summary.shortLabel ? `Вложения: ${summary.shortLabel}` : 'Сообщение');
+  const summary = extraSendCore.summarizeComposerAttachments(item.attachments, activeLocale);
+  const fallbackTitle = summary.shortLabel
+    ? tr(`Вложения: ${summary.shortLabel}`, `Attachments: ${summary.shortLabel}`)
+    : tr('Сообщение', 'Message');
+  const displayTitle = previewText || fallbackTitle;
   const titleClassName = previewText ? 'ag-cr-es-qitem-text' : 'ag-cr-es-qitem-text is-muted';
-  const attachmentsRowHtml = renderAttachmentsStripHtml(item.attachments, { compact: true });
+  const attachmentsRowHtml = renderAttachmentsStripHtml(item.attachments, { itemId: item.id, compact: true });
+  const moveUpTitle = tr('Выше в очереди', 'Move up in queue');
+  const moveDownTitle = tr('Ниже в очереди', 'Move down in queue');
+  const sendNowTitle = tr('Отправить сейчас', 'Send now');
+  const editTitle = tr('Редактировать', 'Edit');
+  const removeTitle = tr('Удалить из очереди', 'Remove from queue');
   const moveUpButtonHtml = itemIndex > 0
-    ? `<button type="button" class="ag-cr-es-qicon-btn" data-es-qact="up" data-es-id="${escapeHtml(item.id)}" title="Выше в очереди">${ICON_UP}</button>`
+    ? `<button type="button" class="ag-cr-es-qicon-btn" data-es-qact="up" data-es-id="${escapeHtml(item.id)}" title="${escapeHtml(moveUpTitle)}">${ICON_UP}</button>`
     : '';
   const moveDownButtonHtml = itemIndex < totalCount - 1
-    ? `<button type="button" class="ag-cr-es-qicon-btn" data-es-qact="down" data-es-id="${escapeHtml(item.id)}" title="Ниже в очереди">${ICON_DOWN}</button>`
+    ? `<button type="button" class="ag-cr-es-qicon-btn" data-es-qact="down" data-es-id="${escapeHtml(item.id)}" title="${escapeHtml(moveDownTitle)}">${ICON_DOWN}</button>`
+    : '';
+
+  const modelBadgeText = item.modelOverride?.label
+    || (item.effortOverride ? extraSendCore.formatEffortDisplayLabel(item.effortOverride, activeLocale) : '');
+  const effortTagHtml = modelBadgeText
+    ? `<span class="ag-cr-es-qtag is-effort">✦ ${escapeHtml(modelBadgeText)}</span>`
     : '';
 
   return `<div class="ag-cr-es-qitem">
@@ -6214,33 +9834,38 @@ function renderQueueItemRowHtml(item, statusView, itemIndex, totalCount) {
       ${attachmentsRowHtml}
       <div class="ag-cr-es-qitem-sub">
         <span class="ag-cr-es-qtag ${statusView.tagClassName}">${escapeHtml(statusView.tag)}</span>
+        ${effortTagHtml}
         <span>${escapeHtml(statusView.subtitle)}</span>
       </div>
     </div>
     <div class="ag-cr-es-qitem-actions">
-      <button type="button" class="ag-cr-es-qicon-btn" data-es-qact="send-now" data-es-id="${escapeHtml(item.id)}" title="Отправить сейчас">${ICON_PLAY}</button>
-      <button type="button" class="ag-cr-es-qicon-btn" data-es-qact="edit" data-es-id="${escapeHtml(item.id)}" title="Редактировать">${ICON_EDIT}</button>
+      <button type="button" class="ag-cr-es-qicon-btn" data-es-qact="send-now" data-es-id="${escapeHtml(item.id)}" title="${escapeHtml(sendNowTitle)}">${ICON_PLAY}</button>
+      <button type="button" class="ag-cr-es-qicon-btn" data-es-qact="edit" data-es-id="${escapeHtml(item.id)}" title="${escapeHtml(editTitle)}">${ICON_EDIT}</button>
       ${moveUpButtonHtml}
       ${moveDownButtonHtml}
-      <button type="button" class="ag-cr-es-qicon-btn is-danger" data-es-qact="remove" data-es-id="${escapeHtml(item.id)}" title="Удалить из очереди">${ICON_CLOSE}</button>
+      <button type="button" class="ag-cr-es-qicon-btn is-danger" data-es-qact="remove" data-es-id="${escapeHtml(item.id)}" title="${escapeHtml(removeTitle)}">${ICON_CLOSE}</button>
     </div>
   </div>`;
 }
 
 // Вычисляет сигнатуру видимого состояния панели очереди для пропуска лишних перерендеров.
-function buildQueueBarSignature(activeChatId, itemViews) {
+function buildQueueBarSignature(activeChatId, itemViews, nativeQueueCount = 0) {
   return JSON.stringify({
+    locale: activeLocale,
     chatId: activeChatId,
+    nativeQueueCount,
     isExpanded: isQueueBarExpanded,
     isPaused: isQueuePaused,
     editingItemId,
     isRefreshing: Boolean(quietRefreshPromise),
     count: itemViews.length,
     rows: itemViews.map(({ item, statusView }) => {
-      const summary = extraSendCore.summarizeComposerAttachments(item.attachments);
+      const summary = extraSendCore.summarizeComposerAttachments(item.attachments, activeLocale);
       return [
         item.id,
         item.status,
+        item.effortOverride || '',
+        item.modelOverride?.label || '',
         item.text.slice(0, 40),
         summary.imageCount,
         summary.fileCount,
@@ -6256,24 +9881,35 @@ function buildQueueBarSignature(activeChatId, itemViews) {
 }
 
 // Формирует HTML-шапку панели очереди (статусная точка, счётчик и кнопки управления).
-function buildQueueBarHeaderHtml(itemCount, hasErrors, hasPendingQuota, firstPendingItem, firstStatusView) {
+function buildQueueBarHeaderHtml(itemCount, hasErrors, hasPendingQuota, firstPendingItem, firstStatusView, nativeQueueCount = 0) {
   const dotClassName = resolveQueueHeaderDotClass(hasErrors, firstPendingItem);
-  const summaryTitle = `Extra Send · в очереди: ${itemCount}`;
+  const summaryTitle = tr(
+    `Extra Send · в очереди: ${itemCount}`,
+    `Extra Send · queued: ${itemCount}`
+  );
   // В развёрнутом состоянии не дублируем таймер первой строки в заголовке.
   let headerMetaText = '';
   if (isQueuePaused) {
-    headerMetaText = 'На паузе';
+    headerMetaText = tr('На паузе', 'Paused');
+  } else if (nativeQueueCount > 0) {
+    headerMetaText = tr(`После очереди чата (${nativeQueueCount})`, `After chat queue (${nativeQueueCount})`);
   } else if (!isQueueBarExpanded && firstStatusView) {
     headerMetaText = `${firstStatusView.tag} · ${firstStatusView.subtitle}`;
   }
 
+  const refreshTitle = tr('Проверить лимиты с сервера', 'Check limits from server');
   const refreshBtnHtml = hasPendingQuota
-    ? `<button type="button" class="ag-cr-es-qicon-btn${quietRefreshPromise ? ' ag-cr-es-spinning' : ''}" data-es-qact="refresh" title="Проверить лимиты с сервера">${ICON_REFRESH}</button>`
+    ? `<button type="button" class="ag-cr-es-qicon-btn${quietRefreshPromise ? ' ag-cr-es-spinning' : ''}" data-es-qact="refresh" title="${escapeHtml(refreshTitle)}">${ICON_REFRESH}</button>`
     : '';
   const pauseActiveClass = isQueuePaused ? ' is-active' : '';
-  const pauseTitle = isQueuePaused ? 'Возобновить очередь' : 'Приостановить очередь';
+  const pauseTitle = isQueuePaused
+    ? tr('Возобновить очередь', 'Resume queue')
+    : tr('Приостановить очередь', 'Pause queue');
   const pauseIcon = isQueuePaused ? ICON_PLAY : ICON_PAUSE;
-  const expandTitle = isQueueBarExpanded ? 'Свернуть' : 'Развернуть';
+  const addTitle = tr('Добавить сообщение в очередь', 'Add message to queue');
+  const expandTitle = isQueueBarExpanded
+    ? tr('Свернуть', 'Collapse')
+    : tr('Развернуть', 'Expand');
   const expandRotateStyle = isQueueBarExpanded ? '' : 'transform:rotate(-90deg);';
 
   return `
@@ -6285,9 +9921,9 @@ function buildQueueBarHeaderHtml(itemCount, hasErrors, hasPendingQuota, firstPen
       </div>
       <div class="ag-cr-es-qbar-ctrls">
         ${refreshBtnHtml}
-        <button type="button" class="ag-cr-es-qicon-btn${pauseActiveClass}" data-es-qact="pause" title="${pauseTitle}">${pauseIcon}</button>
-        <button type="button" class="ag-cr-es-qicon-btn" data-es-qact="add" title="Добавить сообщение в очередь">${ICON_PLUS}</button>
-        <button type="button" class="ag-cr-es-qicon-btn" data-es-qact="toggle-expand" title="${expandTitle}" style="${expandRotateStyle}">${ICON_CHEVRON_DOWN}</button>
+        <button type="button" class="ag-cr-es-qicon-btn${pauseActiveClass}" data-es-qact="pause" title="${escapeHtml(pauseTitle)}">${pauseIcon}</button>
+        <button type="button" class="ag-cr-es-qicon-btn" data-es-qact="add" title="${escapeHtml(addTitle)}">${ICON_PLUS}</button>
+        <button type="button" class="ag-cr-es-qicon-btn" data-es-qact="toggle-expand" title="${escapeHtml(expandTitle)}" style="${expandRotateStyle}">${ICON_CHEVRON_DOWN}</button>
       </div>
     </div>
   `;
@@ -6306,6 +9942,8 @@ function syncQueueBar(force = false) {
 
   const nowMs = Date.now();
   const quotaSnapshot = readLiveQuotaSnapshot();
+  const nativeQueueCount = getNativeQueuedMessages(activeChatId).length;
+  const isActiveChatRunning = isChatBusy(activeChatId);
   const hasPendingQuota = currentChatItems.some(
     (item) => item.mode === 'quota-reset' && item.status === 'pending'
   );
@@ -6313,11 +9951,22 @@ function syncQueueBar(force = false) {
     (item) => item.status === 'failed' || item.status === 'missed'
   );
 
-  const itemViews = currentChatItems.map((item) => ({
-    item,
-    statusView: buildItemStatusView(item, quotaSnapshot, nowMs),
-  }));
-  const renderSignature = buildQueueBarSignature(activeChatId, itemViews);
+  let seenPendingCount = 0;
+  const itemViews = currentChatItems.map((item) => {
+    const aheadPendingCount = seenPendingCount;
+    if (item.status === 'pending') {
+      seenPendingCount += 1;
+    }
+    return {
+      item,
+      statusView: buildItemStatusView(item, quotaSnapshot, nowMs, {
+        nativeQueueCount,
+        aheadPendingCount,
+        isChatRunning: isActiveChatRunning,
+      }),
+    };
+  });
+  const renderSignature = buildQueueBarSignature(activeChatId, itemViews, nativeQueueCount);
   if (!force && renderSignature === lastQueueBarSignature) {
     return;
   }
@@ -6327,14 +9976,16 @@ function syncQueueBar(force = false) {
   }
   lastQueueBarSignature = renderSignature;
 
-  const firstPendingItem = currentChatItems.find((item) => item.status === 'pending') || null;
-  const firstStatusView = firstPendingItem ? buildItemStatusView(firstPendingItem, quotaSnapshot, nowMs) : null;
+  const firstPendingView = itemViews.find((entry) => entry.item.status === 'pending') || null;
+  const firstPendingItem = firstPendingView?.item || null;
+  const firstStatusView = firstPendingView?.statusView || null;
   const headerHtml = buildQueueBarHeaderHtml(
     currentChatItems.length,
     hasErrors,
     hasPendingQuota,
     firstPendingItem,
-    firstStatusView
+    firstStatusView,
+    nativeQueueCount
   );
 
   let bodyHtml = '';
@@ -6383,7 +10034,11 @@ function saveEditedQueueItem(queueBarRoot, itemId) {
   }
   const updatedText = String(editBox.querySelector('[data-es-edit-field="text"]')?.value || '').trim();
   if (!extraSendCore.hasQueueablePayload(updatedText, targetItem.attachments)) {
-    showToast('Добавьте текст или оставьте хотя бы одно вложение', 'warn', 2200);
+    showToast(
+      tr('Добавьте текст или оставьте хотя бы одно вложение', 'Add text or keep at least one attachment'),
+      'warn',
+      2200
+    );
     return;
   }
   if (normalizeComparableText(updatedText) !== normalizeComparableText(targetItem.text)) {
@@ -6436,7 +10091,14 @@ function removeAttachmentFromQueueItem(itemId, actionName, mediaIndex) {
 
   const sanitizedNext = sanitizeAttachmentsBundle(nextAttachments);
   if (!extraSendCore.hasQueueablePayload(targetItem.text, sanitizedNext)) {
-    showToast('Нельзя убрать последнее вложение без текста — удалите сообщение целиком', 'warn', 2400);
+    showToast(
+      tr(
+        'Нельзя убрать последнее вложение без текста — удалите сообщение целиком',
+        'Cannot remove the last attachment without text — delete the message instead'
+      ),
+      'warn',
+      2400
+    );
     return;
   }
 
@@ -6476,7 +10138,10 @@ function handleQueueBarAction(queueBarRoot, actionName, itemId, mediaIndex = -1)
     isQueuePaused = !isQueuePaused;
     persistQueue();
     syncQueueBar(true);
-    showToast(isQueuePaused ? 'Очередь Extra Send на паузе' : 'Очередь Extra Send возобновлена', 'info', 2200);
+    const pauseToast = isQueuePaused
+      ? tr('Очередь Extra Send на паузе', 'Extra Send queue paused')
+      : tr('Очередь Extra Send возобновлена', 'Extra Send queue resumed');
+    showToast(pauseToast, 'info', 2200);
     return;
   }
   if (actionName === 'add') {
@@ -6487,7 +10152,7 @@ function handleQueueBarAction(queueBarRoot, actionName, itemId, mediaIndex = -1)
     nextQuotaPollAt = 0;
     void refreshQuotaFromServerQuietly(true, true).then((refreshResult) => {
       if (refreshResult?.status === 'refreshed' || refreshResult?.status === 'rpc-refreshed') {
-        showToast('Лимиты обновлены с сервера', 'info', 1800);
+        showToast(tr('Лимиты обновлены с сервера', 'Limits refreshed from server'), 'info', 1800);
       }
     });
     return;
@@ -6500,6 +10165,16 @@ function handleQueueBarAction(queueBarRoot, actionName, itemId, mediaIndex = -1)
     }
     persistQueue();
     syncQueueBar(true);
+    return;
+  }
+  if (actionName === 'zoom-media') {
+    const targetItem = queueItems.find((entry) => entry.id === itemId);
+    if (targetItem) {
+      const mediaSource = liveMediaByItemId.get(itemId)?.length
+        ? liveMediaByItemId.get(itemId)
+        : (targetItem.attachments?.media || []);
+      openLightboxForMediaList(mediaSource, mediaIndex);
+    }
     return;
   }
   if (actionName === 'remove-media' || actionName === 'remove-comments' || actionName === 'remove-context') {
@@ -6641,8 +10316,12 @@ function syncQuotaSendButton(force = false) {
   const poolDisplayName = extraSendCore.formatPoolDisplayName(pool);
   const tooltipText = isTooltipSuppressed
     ? ''
-    : `Лимиты ${poolDisplayName} исчерпаны · Клик или Enter — отправить при появлении лимитов (удержание — меню)`;
-  const nextSignature = `${chatId}|${pool}|${isTooltipSuppressed ? 1 : 0}`;
+    : tr(
+      `Лимиты ${poolDisplayName} исчерпаны · Клик или Enter — отправить при появлении лимитов (удержание — меню)`,
+      `${poolDisplayName} limits reached · Click or press Enter to send when limits reset (hold for menu)`
+    );
+  const ariaLabelText = tr('Отправить при появлении лимитов', 'Send when limits become available');
+  const nextSignature = `${activeLocale}|${chatId}|${pool}|${isTooltipSuppressed ? 1 : 0}`;
 
   if (
     !force &&
@@ -6668,11 +10347,11 @@ function syncQuotaSendButton(force = false) {
     quotaSendButtonElement.type = 'button';
     quotaSendButtonElement.className = 'ag-cr-es-qsend-btn';
     quotaSendButtonElement.setAttribute('data-ag-cr-owned', '1');
-    quotaSendButtonElement.setAttribute('aria-label', 'Отправить при появлении лимитов');
     quotaSendButtonElement.innerHTML = ICON_BOLT_SOLID;
     quotaSendButtonElement.addEventListener('click', handleQuotaSendButtonClick);
     hostParent.appendChild(quotaSendButtonElement);
   }
+  quotaSendButtonElement.setAttribute('aria-label', ariaLabelText);
   if (tooltipText) {
     quotaSendButtonElement.setAttribute('title', tooltipText);
   } else {
@@ -6952,19 +10631,49 @@ ctx.addEventListener(document, 'pointercancel', () => {
   clearHoldGesture();
 }, true);
 
-// Подавляем нативный клик отправки сразу после срабатывания удержания и синхронизируем панель при смене чата.
+// Подавляем клик отправки после удержания, перехватываем нативную очередь для строгого порядка и синхронизируем панель.
 ctx.addEventListener(document, 'click', (event) => {
   if (isProgrammaticSend) {
     return;
   }
-  if (Date.now() < suppressNextSendClickUntil && findSendButtonAtPoint(event.target, event.clientX, event.clientY)) {
+  const hitSendBtn = findSendButtonAtPoint(event.target, event.clientX, event.clientY);
+  if (Date.now() < suppressNextSendClickUntil && hitSendBtn) {
     event.preventDefault();
     event.stopImmediatePropagation();
     return;
   }
+  // Объединение с нативной очередью Antigravity: если чат занят и в Extra Send уже есть очередь,
+  // новая постановка в очередь идёт ПОСЛЕ сообщений Extra Send, а не впереди них.
+  if (
+    hitSendBtn &&
+    hitSendBtn !== quotaSendButtonElement &&
+    !isRadialMenuOpen &&
+    !isPopoverOpen &&
+    !isBroadcastModalOpen
+  ) {
+    const chatId = getCurrentChatId();
+    const shouldIntercept = extraSendCore.shouldInterceptComposerSubmitForUnifiedQueue({
+      unifyNativeQueue: settings.unifyNativeQueue !== false,
+      isChatBusy: isChatBusy(chatId),
+      hasExtraSendQueue: hasPendingExtraSendItems(chatId),
+      isNativeQueueEnabled: isNativeQueueEnabled(),
+      isAltModified: Boolean(event.altKey),
+    });
+    if (shouldIntercept) {
+      const composerBox = findActiveComposerBox(chatId);
+      const snapshot = captureComposerSnapshot(composerBox, chatId);
+      if (snapshot.hasContent) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        void enqueueUnifiedQueueMessage(snapshot.text, true, snapshot, { cascadeId: chatId });
+        return;
+      }
+    }
+  }
   if (event.target?.closest?.('[data-testid="conversation-row-sidebar"], [data-testid="new-conversation-button"]')) {
     closeRadialMenu(true);
     closePopover(true);
+    closeBroadcastModal(true);
     ctx.setTimeout(() => {
       if (!isDisposed) {
         syncQueueBar(true);
@@ -7007,6 +10716,23 @@ ctx.addEventListener(document, 'keydown', (event) => {
     }
   }
   if (event.key === 'Escape') {
+    if (lightboxElement) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeImageLightbox();
+      return;
+    }
+    if (isBroadcastModalOpen) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (broadcastOpenDropdown) {
+        broadcastOpenDropdown = '';
+        renderBroadcastModal();
+      } else {
+        closeBroadcastModal();
+      }
+      return;
+    }
     if (isRadialMenuOpen) {
       event.preventDefault();
       event.stopPropagation();
@@ -7019,6 +10745,22 @@ ctx.addEventListener(document, 'keydown', (event) => {
       closePopover();
       return;
     }
+  }
+  if (settings.broadcastHotkey && matchesHotkey(event, settings.broadcastHotkey)) {
+    const isInsideComposer = Boolean(event.target?.closest?.('[data-testid="agent-input-box"], .surface-composer-card'));
+    const isInsideChatOrHome = Boolean(ctx.dom.findVisibleChatRoot() || ctx.dom.findVisibleHomeRoot());
+    if (isInsideComposer || isInsideChatOrHome) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (isBroadcastModalOpen) {
+        closeBroadcastModal();
+      } else {
+        const currentChatId = getCurrentChatId();
+        const snapshot = captureComposerSnapshot(findActiveComposerBox(currentChatId), currentChatId);
+        openBroadcastModal(snapshot.text, snapshot.hasContent, snapshot.hasContent ? snapshot : null);
+      }
+    }
+    return;
   }
   if (settings.menuHotkey && matchesHotkey(event, settings.menuHotkey)) {
     const isInsideComposer = Boolean(event.target?.closest?.('[data-testid="agent-input-box"], .surface-composer-card'));
@@ -7037,28 +10779,52 @@ ctx.addEventListener(document, 'keydown', (event) => {
     return;
   }
 
-  // Когда активна кнопка ⚡ (лимиты исчерпаны), обычный Enter в поле ввода сразу ставит сообщение в очередь.
-  const isPlainEnter =
+  const targetElement = event.target instanceof Element ? event.target : null;
+  const isInsideOwnUi = Boolean(
+    targetElement?.closest?.('.ag-cr-es-queue-bar, .ag-cr-es-menu, .ag-cr-es-bc-backdrop')
+  );
+  const isEnterKey =
     event.key === 'Enter' &&
     !event.shiftKey &&
-    !event.altKey &&
     !event.ctrlKey &&
     !event.metaKey &&
     !event.isComposing;
-  if (isPlainEnter && !isRadialMenuOpen && !isPopoverOpen && isQuotaSendButtonActive()) {
-    const targetElement = event.target instanceof Element ? event.target : null;
-    const isInsideOwnUi = Boolean(targetElement?.closest?.('.ag-cr-es-queue-bar, .ag-cr-es-menu'));
-    const composerBox = !isInsideOwnUi ? findActiveComposerBox() : null;
+
+  if (isEnterKey && !isInsideOwnUi && !isRadialMenuOpen && !isPopoverOpen && !isBroadcastModalOpen) {
+    const composerBox = findActiveComposerBox();
     const editorElement = composerBox ? findComposerEditor(composerBox) : null;
     const isInsideEditor = Boolean(editorElement && targetElement && editorElement.contains(targetElement));
     const isAutocompleteOpen = editorElement?.getAttribute?.('aria-expanded') === 'true';
+
     if (isInsideEditor && !isAutocompleteOpen) {
       const chatId = getCurrentChatId();
-      const snapshot = captureComposerSnapshot(composerBox, chatId);
-      if (snapshot.hasContent) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        void handleQuotaNodeAction(snapshot.text, true, snapshot);
+      // 1. Когда активна кнопка ⚡ (лимиты исчерпаны), обычный Enter сразу ставит сообщение в очередь лимитов.
+      if (!event.altKey && isQuotaSendButtonActive()) {
+        const snapshot = captureComposerSnapshot(composerBox, chatId);
+        if (snapshot.hasContent) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          void handleQuotaNodeAction(snapshot.text, true, snapshot);
+          return;
+        }
+      }
+
+      // 2. Объединение с нативной очередью Antigravity: постановка в очередь при занятом чате и наличии Extra Send
+      //    идёт в хвост Extra Send, чтобы порядок «Antigravity Queue -> Extra Send -> Antigravity Queue» не ломался.
+      const shouldInterceptQueue = extraSendCore.shouldInterceptComposerSubmitForUnifiedQueue({
+        unifyNativeQueue: settings.unifyNativeQueue !== false,
+        isChatBusy: isChatBusy(chatId),
+        hasExtraSendQueue: hasPendingExtraSendItems(chatId),
+        isNativeQueueEnabled: isNativeQueueEnabled(),
+        isAltModified: Boolean(event.altKey),
+      });
+      if (shouldInterceptQueue) {
+        const snapshot = captureComposerSnapshot(composerBox, chatId);
+        if (snapshot.hasContent) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          void enqueueUnifiedQueueMessage(snapshot.text, true, snapshot, { cascadeId: chatId });
+        }
       }
     }
   }
@@ -7079,6 +10845,7 @@ ctx.addEventListener(window, 'popstate', () => {
   }
   closeRadialMenu(true);
   closePopover(true);
+  closeBroadcastModal(true);
   ctx.setTimeout(() => {
     if (!isDisposed) {
       syncQueueBar(true);
@@ -7087,11 +10854,34 @@ ctx.addEventListener(window, 'popstate', () => {
   }, SIDEBAR_CLICK_SYNC_FAST_MS);
 });
 
+// Реакция на смену языка Antigravity без перезагрузки окна (подписка автоочищается ядром).
+ctx.i18n?.onChange?.((nextLocale) => {
+  if (isDisposed) {
+    return;
+  }
+  activeLocale = nextLocale === 'en' ? 'en' : 'ru';
+  if (isRadialMenuOpen && radialMenuElement && radialMenuLayout) {
+    radialMenuElement.innerHTML = buildRadialMenuMarkup(radialMenuLayout);
+    updateRadialHighlight(radialHoveredNode);
+  }
+  if (isPopoverOpen) {
+    renderPopover();
+  }
+  if (isBroadcastModalOpen) {
+    renderBroadcastModal();
+  }
+  syncQueueBar(true);
+  syncQuotaSendButton(true);
+});
+
 // Реакция на живое изменение настроек и кнопку полной очистки очереди в Settings.
 ctx.settings.onChange((nextSettings) => {
   settings = { ...nextSettings };
   if (isPopoverOpen) {
     renderPopover();
+  }
+  if (isBroadcastModalOpen) {
+    renderBroadcastModal();
   }
   syncQueueBar(true);
   syncQuotaSendButton(true);
@@ -7104,8 +10894,8 @@ ctx.settings.onAction('clearAllQueue', () => {
   persistQueue();
   syncQueueBar(true);
   const toastMessage = removedCount > 0
-    ? `Очередь очищена (удалено: ${removedCount})`
-    : 'Очередь уже пуста';
+    ? tr(`Очередь очищена (удалено: ${removedCount})`, `Queue cleared (removed: ${removedCount})`)
+    : tr('Очередь уже пуста', 'Queue is already empty');
   showToast(toastMessage, 'info', 2400);
 });
 
@@ -7177,9 +10967,12 @@ ctx.onDispose(() => {
   liveMediaByItemId.clear();
   radialCapturedSnapshot = null;
   popoverCapturedSnapshot = null;
+  broadcastCapturedSnapshot = null;
   clearHoldGesture();
   closeRadialMenu(true);
   closePopover(true);
+  closeBroadcastModal(true);
+  closeImageLightbox();
   unmountQuotaSendButton();
   setTooltipSuppression(false);
   setQuietPopoverSuppression(false);

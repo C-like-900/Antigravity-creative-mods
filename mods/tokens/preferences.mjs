@@ -19,12 +19,12 @@ const PREFERENCES_FILENAME = 'ui-preferences.json';
 const MOD_DATA_SUBDIR = 'tokens';
 const UNRESOLVED_TEMPLATE_TOKEN = '${';
 
-const SUPPORTED_LANGUAGES = new Set(['ru', 'en']);
+const SUPPORTED_LANGUAGES = new Set(['auto', 'ru', 'en']);
 const SUPPORTED_CHART_TYPES = new Set(['line', 'bar']);
 
 export const DEFAULT_UI_PREFERENCES = {
   preset: 'auto',
-  lang: 'ru',
+  lang: 'auto',
   range: '30d',
   groupBy: 'day',
   heatmapUnit: 'day',

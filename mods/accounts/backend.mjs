@@ -46,13 +46,23 @@ export function createBackend(hostContext) {
         });
       },
 
-      async startOAuth() {
-        const oauthResult = await accountService.startOAuthLogin({ dataDir: hostDataDir });
+      async startOAuth(payload = {}) {
+        const oauthResult = await accountService.startOAuthLogin({
+          lang: payload?.lang === 'en' ? 'en' : 'ru',
+          dataDir: hostDataDir,
+        });
         const dashboardState = await accountService.getDashboardState({
           platform: 'antigravity',
           dataDir: hostDataDir,
         });
         return { ...oauthResult, state: dashboardState };
+      },
+
+      async importCurrentAccount(payload = {}) {
+        return await accountService.importCurrentAccount({
+          platform: payload?.platform || 'antigravity',
+          dataDir: hostDataDir,
+        });
       },
 
       async savePreferences(payload = {}) {

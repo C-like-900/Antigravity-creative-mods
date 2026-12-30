@@ -1,7 +1,7 @@
 {
   "id": "separator",
   "name": "Separator",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "Antigravity Creative",
   "description": "Разделяет выбор модели и уровня мышления на две независимые нативные кнопки слева в панели чата: отдельное меню моделей и отдельный быстрый список доступных уровней размышления.",
   "icon": "icon.svg",
@@ -67,24 +67,24 @@
       "key": "effortSortOrder",
       "type": "segmented",
       "label": "Порядок уровней размышления",
-      "description": "Порядок пунктов в выпадающем списке Thinking effort (сверху вниз). По умолчанию — шкала мощности от Extra High сверху к Low снизу.",
+      "description": "Порядок пунктов в выпадающем списке уровней рассуждений (сверху вниз). По умолчанию — шкала мощности от Сверхвысокого сверху к Низкому снизу.",
       "default": "desc",
       "options": [
         {
           "value": "desc",
-          "label": "Extra High → Low"
+          "label": "Сверхвысокий → Низкий"
         },
         {
           "value": "asc",
-          "label": "Low → Extra High"
+          "label": "Низкий → Сверхвысокий"
         }
       ]
     },
     {
       "key": "showNativeMenuLink",
       "type": "toggle",
-      "label": "Кнопка «All Options» в списке моделей",
-      "description": "Показывать внизу раздельного списка моделей компактную кнопку All Options для перехода к полному меню Antigravity.",
+      "label": "Кнопка «Все параметры» в списке моделей",
+      "description": "Показывать внизу раздельного списка моделей компактную кнопку «Все параметры» для перехода к полному меню Antigravity.",
       "default": true,
       "visibleWhen": {
         "key": "modelMenuMode",
@@ -159,5 +159,80 @@
       "description": "Прокрутка колёсиком при наведении на кнопку уровня мышления быстро меняет уровень размышления.",
       "default": false
     }
-  ]
+  ],
+  "i18n": {
+    "en": {
+      "description": "Splits model selection and thinking effort into independent native dropdown buttons on the left side of the chat composer: a clean 1-click model picker and a dedicated thinking effort selector.",
+      "sections": {
+        "Поведение": {
+          "label": "Behavior",
+          "description": "How the separate model and thinking effort dropdown menus work."
+        },
+        "Внешний вид и быстрое управление": {
+          "label": "Appearance & Quick Controls",
+          "description": "Thinking effort button styling and optional quick gestures."
+        }
+      },
+      "settings": {
+        "modelMenuMode": {
+          "label": "Model picker menu",
+          "description": "In separated mode, clicking the model button opens a flat 1-click model list without nested submenus (Shift+click always opens the native Antigravity menu).",
+          "options": {
+            "separated": "Separated (1 click)",
+            "native": "Native menu"
+          }
+        },
+        "effortSwitchPolicy": {
+          "label": "Thinking effort on model switch",
+          "description": "How to pick a thinking effort level when switching to another model (for example from Extra High to a model capped at High).",
+          "options": {
+            "preserve": "Preserve (or closest available)",
+            "remember": "Remember per model",
+            "default": "Use model default"
+          }
+        },
+        "effortSortOrder": {
+          "label": "Thinking effort order",
+          "description": "Top-to-bottom order of items in the Thinking effort dropdown. Defaults to descending power scale from Extra High to Low.",
+          "options": {
+            "desc": "Extra High → Low",
+            "asc": "Low → Extra High"
+          }
+        },
+        "showNativeMenuLink": {
+          "label": "“All Options” button in model list",
+          "description": "Show a compact “All Options” button at the bottom of the separated model list to open the full native Antigravity menu."
+        },
+        "effortButtonTone": {
+          "label": "Thinking effort label tone",
+          "description": "Text brightness of the thinking effort pill next to the model button.",
+          "options": {
+            "native": "Match model",
+            "muted": "Muted"
+          }
+        },
+        "pressDragSelect": {
+          "label": "Press-and-drag select (hold → hover → release)",
+          "description": "Opens the menu immediately on mouse press: slide the pointer onto the desired model or thinking effort and release to apply in one motion. A regular click keeps the menu open."
+        },
+        "pressDragScope": {
+          "label": "Buttons using press-and-drag",
+          "description": "Which composer buttons support quick press-and-drag selection.",
+          "options": {
+            "all": "All buttons",
+            "effort": "Effort only",
+            "model": "Model only"
+          }
+        },
+        "cycleEffortHotkey": {
+          "label": "Cycle thinking effort hotkey",
+          "description": "Cycles through available thinking effort levels for the current model (e.g. Alt+E)."
+        },
+        "wheelCyclesEffort": {
+          "label": "Scroll wheel cycles effort",
+          "description": "Scrolling the mouse wheel while hovering over the thinking effort button quickly switches effort levels."
+        }
+      }
+    }
+  }
 }

@@ -1,7 +1,7 @@
 {
   "id": "tokens",
   "name": "Token Usage",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Интерактивная аналитика расхода токенов по часам, дням, неделям и месяцам: Input / Cache / Output, фильтры по моделям, проектам и аккаунтам, тепловая карта активности и экспорт отчётов (0 токенов контекста).",
   "author": "Antigravity Creative",
   "icon": "icon.svg",
@@ -36,8 +36,10 @@
       "key": "lang",
       "type": "segmented",
       "label": "Язык интерфейса",
-      "default": "ru",
+      "description": "«Авто» подстраивается под активный язык интерфейса Antigravity.",
+      "default": "auto",
       "options": [
+        { "value": "auto", "label": "Авто" },
         { "value": "ru", "label": "Русский" },
         { "value": "en", "label": "English" }
       ]
@@ -46,9 +48,9 @@
       "key": "sidebarLabel",
       "type": "text",
       "label": "Название в сайдбаре",
-      "description": "Текст кнопки в левом меню под Plugins.",
-      "default": "Tokens",
-      "placeholder": "Tokens"
+      "description": "Текст кнопки в левом меню под разделом «Плагины». Оставьте пустым для автоподбора по языку.",
+      "default": "",
+      "placeholder": "Токены"
     },
     {
       "key": "defaultRange",
@@ -148,5 +150,107 @@
       "description": "Сбросить кэш парсера и заново прочитать все transcript.jsonl.",
       "buttonLabel": "Пересканировать"
     }
-  ]
+  ],
+  "i18n": {
+    "en": {
+      "description": "Interactive token usage analytics by hour, day, week, and month: Input / Cache / Output, model, project, and account filters, activity heatmap, and Markdown report export (0 context tokens).",
+      "relations": {
+        "accounts": "Uses profiles, plans, and the active account from Accounts to filter token usage per account and combined.",
+        "pixel-ember": "Automatically adapts the activity heatmap to the Pixel Ember fire palette."
+      },
+      "sections": {
+        "Основные": {
+          "label": "General",
+          "description": "Navigation and default analytics parameters."
+        },
+        "Графики и метрики": {
+          "label": "Charts & Metrics"
+        },
+        "Интеграция с Accounts": {
+          "label": "Accounts Integration",
+          "description": "Uses Accounts profiles to filter token statistics per account."
+        },
+        "Оформление и данные": {
+          "label": "Appearance & Data"
+        }
+      },
+      "settings": {
+        "lang": {
+          "label": "Interface language",
+          "description": "\"Auto\" follows the active Antigravity UI language.",
+          "options": {
+            "auto": "Auto",
+            "ru": "Русский",
+            "en": "English"
+          }
+        },
+        "sidebarLabel": {
+          "label": "Sidebar label",
+          "description": "Button label in the left sidebar below Plugins. Leave empty to match the active language.",
+          "placeholder": "Tokens"
+        },
+        "defaultRange": {
+          "label": "Default range",
+          "options": {
+            "24h": "24h",
+            "7d": "7d",
+            "30d": "30d",
+            "90d": "90d",
+            "all": "All"
+          }
+        },
+        "defaultGroupBy": {
+          "label": "Default chart step",
+          "options": {
+            "hour": "Hour",
+            "day": "Day",
+            "week": "Week",
+            "month": "Month"
+          }
+        },
+        "chartType": {
+          "label": "Chart type",
+          "options": {
+            "line": "Line",
+            "bar": "Bars"
+          }
+        },
+        "includeCache": {
+          "label": "Include Cache Read in totals",
+          "description": "When disabled, charts and KPIs show only fresh tokens (Input + Output)."
+        },
+        "heatmapUnit": {
+          "label": "Heatmap scale",
+          "options": {
+            "day": "Days",
+            "week": "Weeks",
+            "month": "Months",
+            "year": "Years"
+          }
+        },
+        "splitByAccount": {
+          "label": "Filter by account",
+          "description": "Show the account dropdown in the dashboard header and the account column in conversation history."
+        },
+        "themePreset": {
+          "label": "Page theme",
+          "description": "\"Auto\" adapts live to the active Antigravity and Pixel Ember theme.",
+          "options": {
+            "auto": "Auto (Antigravity theme)",
+            "ember": "Pixel Ember",
+            "neutral": "Neutral dark",
+            "light": "Light",
+            "ocean": "Ocean",
+            "emerald": "Emerald",
+            "amethyst": "Amethyst"
+          }
+        },
+        "rescanNow": {
+          "label": "Rescan chat logs",
+          "description": "Clear parser cache and re-read all transcript.jsonl files.",
+          "buttonLabel": "Rescan"
+        }
+      }
+    }
+  }
 }

@@ -30,6 +30,7 @@ const ROW_LEFT_OFFSET_PX = 6;
 const SYNC_INTERVAL_MS = 300;
 const CHAT_SWITCH_GRACE_MS = 1800;
 const WORKER_PROBE_TIMEOUT_MS = 350;
+const CONTEXT_RECOVERY_TIMEOUT_MS = 650;
 const SIDEBAR_SCROLL_GUARD_MS = 140;
 const SIDEBAR_SCROLL_END_DELAY_MS = 150;
 const OVERLAY_SCAN_INTERVAL_MS = 1200;
@@ -88,6 +89,8 @@ const workerRuntime = {
   workerBlobUrl: '',
   status: 'idle',
   probeTimerId: 0,
+  contextRecoveryTimerId: 0,
+  isSurfaceHiddenForRecovery: false,
   localEngine: null,
   localRafId: 0,
   localLastTimestampMs: 0,
@@ -882,6 +885,105 @@ function createPixelEmberEngine() {
     });
   }
 
+  // Проверяет, жив ли 2D-контекст (при потере GPU-поверхности в Chromium putImageData не должен вызываться)
+  function isCanvasContextReady(canvasContext) {
+    if (!canvasContext) return false;
+    if (typeof canvasContext.isContextLost === 'function' && canvasContext.isContextLost()) {
+      return false;
+    }
+    return true;
+  }
+
+  // Подписывается на contextlost / contextrestored у OffscreenCanvas или обычного HTMLCanvasElement
+  function bindCanvasContextGuards(canvasElement, onLost, onRestored) {
+    if (!canvasElement || typeof canvasElement.addEventListener !== 'function') {
+      return null;
+    }
+    const handleLost = (lostEvent) => {
+      if (lostEvent && typeof lostEvent.preventDefault === 'function') {
+        lostEvent.preventDefault();
+      }
+      onLost();
+    };
+    const handleRestored = () => {
+      onRestored();
+    };
+    canvasElement.addEventListener('contextlost', handleLost);
+    canvasElement.addEventListener('contextrestored', handleRestored);
+    return () => {
+      canvasElement.removeEventListener('contextlost', handleLost);
+      canvasElement.removeEventListener('contextrestored', handleRestored);
+    };
+  }
+
+  function runCleanups(cleanups) {
+    if (!Array.isArray(cleanups)) return;
+    for (let i = 0; i < cleanups.length; i += 1) {
+      const cleanup = cleanups[i];
+      if (typeof cleanup === 'function') {
+        try {
+          cleanup();
+        } catch {
+          // Снятие обработчика с уже освобождённого OffscreenCanvas безопасно игнорируется
+        }
+      }
+    }
+    cleanups.length = 0;
+  }
+
+  function handleStageContextLost(stage) {
+    if (!stage) return;
+    stage.forceFullUpload = true;
+    stage.forceLeftUpload = true;
+    stage.forceRightUpload = true;
+    if (stage.isContextLost) return;
+    stage.isContextLost = true;
+    if (typeof stage.onContextLost === 'function') {
+      stage.onContextLost();
+    }
+  }
+
+  function handleStageContextRestored(stage) {
+    if (!stage) return;
+    const isMainReady = isCanvasContextReady(stage.ctx);
+    const isLeftReady = !stage.leftCtx || isCanvasContextReady(stage.leftCtx);
+    const isRightReady = !stage.rightCtx || isCanvasContextReady(stage.rightCtx);
+    if (!isMainReady || !isLeftReady || !isRightReady) return;
+
+    stage.isContextLost = false;
+    stage.forceFullUpload = true;
+    stage.forceLeftUpload = true;
+    stage.forceRightUpload = true;
+    if (stage.visible) {
+      renderStageFrame(stage, 0);
+    }
+    if (typeof stage.onContextRestored === 'function') {
+      stage.onContextRestored();
+    }
+  }
+
+  function commitRowCanvas(rowState) {
+    if (!rowState || !rowState.imgData) return false;
+    if (!isCanvasContextReady(rowState.ctx)) {
+      if (!rowState.isContextLost) {
+        rowState.isContextLost = true;
+        if (typeof rowState.onContextLost === 'function') {
+          rowState.onContextLost();
+        }
+      }
+      return false;
+    }
+    rowState.ctx.putImageData(rowState.imgData, 0, 0);
+    rowState.isContextLost = false;
+    if (!rowState.hasCommittedFrame) {
+      rowState.hasCommittedFrame = true;
+      if (typeof rowState.onRowReady === 'function') {
+        rowState.onRowReady(rowState.id);
+      }
+    }
+    return true;
+  }
+
   function allocStageBuffers(stage, widthPx, heightPx) {
     const safeWidth = Math.max(120, Math.round(widthPx || 120));
     const safeHeight = Math.max(120, Math.round(heightPx || 120));
@@ -961,7 +1063,12 @@ function createPixelEmberEngine() {
   }
 
   // Копирует полосу крыла и отправляет putImageData в GPU ТОЛЬКО если изменился хотя бы один пиксель
-  function commitWingSlice(sourceBuf, fullCols, startCol, sliceCols, rows, targetBuf, targetCtx, targetImgData, forceUpload) {
+  // и контекст не потерян (возвращает false, если контекст потерян и требуется повторная загрузка).
+  function commitWingSlice(stage, sourceBuf, fullCols, startCol, sliceCols, rows, targetBuf, targetCtx, targetImgData, forceUpload) {
+    if (!isCanvasContextReady(targetCtx)) {
+      handleStageContextLost(stage);
+      return false;
+    }
     let isDirty = forceUpload;
     for (let y = 0; y < rows; y += 1) {
       const srcOffset = y * fullCols + startCol;
@@ -977,11 +1084,15 @@ function createPixelEmberEngine() {
     if (isDirty) {
       targetCtx.putImageData(targetImgData, 0, 0);
     }
-    return isDirty;
+    return true;
   }
 
   // Отправляет полный холст в GPU только если буфер реально изменился с прошлого кадра
   function commitFullStageCanvas(stage) {
+    if (!isCanvasContextReady(stage.ctx)) {
+      handleStageContextLost(stage);
+      return false;
+    }
     const currentBuf = stage.buf32;
     const previousBuf = stage.prevBuf32;
     const totalCells = currentBuf.length;
@@ -997,7 +1108,7 @@ function createPixelEmberEngine() {
     if (isDirty) {
       stage.ctx.putImageData(stage.imgData, 0, 0);
     }
-    return isDirty;
+    return true;
   }
 
   // Уведомляет главный поток о смене режима поверхностей (узкие крылья / полный холст / скрыто) только при изменении
@@ -1820,7 +1931,8 @@ function createPixelEmberEngine() {
 
       const forceSurfaceSync = stage.surfaceMode !== 'wings';
       if (nextLeftCols > 0 && stage.leftBuf32) {
-        commitWingSlice(
+        const isLeftCommitted = commitWingSlice(
+          stage,
           stage.buf32,
           stage.cols,
           0,
@@ -1831,10 +1943,13 @@ function createPixelEmberEngine() {
           stage.leftImgData,
           stage.forceLeftUpload || forceSurfaceSync
         );
-        stage.forceLeftUpload = false;
+        if (isLeftCommitted) {
+          stage.forceLeftUpload = false;
+        }
       }
       if (nextRightCols > 0 && stage.rightBuf32) {
-        commitWingSlice(
+        const isRightCommitted = commitWingSlice(
+          stage,
           stage.buf32,
           stage.cols,
           nextRightStartCol,
@@ -1845,7 +1960,9 @@ function createPixelEmberEngine() {
           stage.rightImgData,
           stage.forceRightUpload || forceSurfaceSync
         );
-        stage.forceRightUpload = false;
+        if (isRightCommitted) {
+          stage.forceRightUpload = false;
+        }
       }
       emitStageSurfaceLayout(stage, 'wings', nextLeftCols, nextRightStartCol, nextRightCols);
       return;
@@ -2544,7 +2661,7 @@ function createPixelEmberEngine() {
     }
 
     updateAndDrawRowSparks(rowState, stepDeltaSeconds, bounds, 'running');
-    rowState.ctx.putImageData(rowState.imgData, 0, 0);
+    commitRowCanvas(rowState);
   }
 
   function stepRowDone(rowState, stepDeltaSeconds) {
@@ -2588,7 +2705,7 @@ function createPixelEmberEngine() {
       drawSmolderingCoalsAndSmoke(rowState, stepDeltaSeconds, smootherstep(rowState.coalFade), 0, false);
     }
 
-    rowState.ctx.putImageData(rowState.imgData, 0, 0);
+    commitRowCanvas(rowState);
   }
 
   function stepRowFadeout(rowState, stepDeltaSeconds) {
@@ -2630,7 +2747,7 @@ function createPixelEmberEngine() {
       drawSmolderingCoalsAndSmoke(rowState, stepDeltaSeconds, smootherstep(rowState.coalFade), 0, true);
     }
 
-    rowState.ctx.putImageData(rowState.imgData, 0, 0);
+    commitRowCanvas(rowState);
   }
 
   function stepRowWaiting(rowState, stepDeltaSeconds) {
@@ -2701,7 +2818,7 @@ function createPixelEmberEngine() {
       }
     }
 
-    rowState.ctx.putImageData(rowState.imgData, 0, 0);
+    commitRowCanvas(rowState);
   }
 
   function stepRow(rowState, deltaSeconds, isReducedMotion) {
@@ -2716,7 +2833,7 @@ function createPixelEmberEngine() {
           stepRowWaiting(rowState, 0);
         } else if (rowState.kind === 'fadeout') {
           rowState.buf32.fill(0);
-          rowState.ctx.putImageData(rowState.imgData, 0, 0);
+          commitRowCanvas(rowState);
         } else {
           rowState.burnout = 0;
           rowState.coalFade = 1;
@@ -2799,7 +2916,7 @@ function createPixelEmberEngine() {
       rowState.coalFade = 0;
       if (rowState.buf32 && rowState.ctx) {
         rowState.buf32.fill(0);
-        rowState.ctx.putImageData(rowState.imgData, 0, 0);
+        commitRowCanvas(rowState);
       }
       return;
     }
@@ -2849,6 +2966,9 @@ function createPixelEmberEngine() {
 
     setStage(canvas, options) {
       const prevStage = stageState;
+      if (prevStage && prevStage.contextCleanups) {
+        runCleanups(prevStage.contextCleanups);
+      }
       const mode = options.mode === 'home' ? 'home' : 'chat';
       let initialIntensity = 0;
       if (typeof options.intensity === 'number') {
@@ -2903,6 +3023,10 @@ function createPixelEmberEngine() {
         rightImgData: null,
         rightBuf32: null,
         onSurfaceChange: typeof options.onSurfaceChange === 'function' ? options.onSurfaceChange : null,
+        onContextLost: typeof options.onContextLost === 'function' ? options.onContextLost : null,
+        onContextRestored: typeof options.onContextRestored === 'function' ? options.onContextRestored : null,
+        isContextLost: false,
+        contextCleanups: [],
         surfaceMode: '',
         reportedLeftCols: -1,
         reportedRightStartCol: -1,
@@ -2972,6 +3096,15 @@ function createPixelEmberEngine() {
         reduced: Boolean(options.reduced),
         visible: options.visible !== false,
       };
+
+      const stageRef = stageState;
+      const onLost = () => handleStageContextLost(stageRef);
+      const onRestored = () => handleStageContextRestored(stageRef);
+      const stageCanvases = [canvas, leftCanvas, rightCanvas];
+      for (let i = 0; i < stageCanvases.length; i += 1) {
+        const cleanup = bindCanvasContextGuards(stageCanvases[i], onLost, onRestored);
+        if (cleanup) stageState.contextCleanups.push(cleanup);
+      }
 
       allocStageBuffers(stageState, options.widthPx, options.heightPx);
       const initCols = Math.min(stageState.cols, Math.max(16, Math.ceil(stageState.widthPx / cellSizePx)));
@@ -3046,6 +3179,9 @@ function createPixelEmberEngine() {
     },
 
     destroyStage() {
+      if (stageState && stageState.contextCleanups) {
+        runCleanups(stageState.contextCleanups);
+      }
       stageState = null;
     },
 
@@ -3102,7 +3238,37 @@ function createPixelEmberEngine() {
         firePrimed: false,
         renderedStatic: false,
         reduced: Boolean(options.reduced),
+        onRowReady: typeof options.onRowReady === 'function' ? options.onRowReady : null,
+        onContextLost: typeof options.onContextLost === 'function' ? options.onContextLost : null,
+        onContextRestored: typeof options.onContextRestored === 'function' ? options.onContextRestored : null,
+        isContextLost: false,
+        hasCommittedFrame: false,
+        contextCleanups: [],
       };
+
+      const rowCleanup = bindCanvasContextGuards(
+        canvas,
+        () => {
+          if (!rowState.isContextLost) {
+            rowState.isContextLost = true;
+            if (typeof rowState.onContextLost === 'function') {
+              rowState.onContextLost();
+            }
+          }
+        },
+        () => {
+          if (!isCanvasContextReady(rowState.ctx)) return;
+          rowState.isContextLost = false;
+          rowState.renderedStatic = false;
+          stepRow(rowState, 0, rowState.reduced);
+          if (typeof rowState.onContextRestored === 'function') {
+            rowState.onContextRestored();
+          }
+        }
+      );
+      if (rowCleanup) {
+        rowState.contextCleanups.push(rowCleanup);
+      }
 
       allocRowBuffers(rowState, options.widthPx, options.heightPx);
       rowsMap.set(rowId, rowState);
@@ -3157,7 +3323,27 @@ function createPixelEmberEngine() {
     },
 
     removeRow(rowId) {
+      const existingRow = rowsMap.get(rowId);
+      if (existingRow && existingRow.contextCleanups) {
+        runCleanups(existingRow.contextCleanups);
+      }
       rowsMap.delete(rowId);
+    },
+
+    // Принудительно перезаливает пиксельные буферы всех активных холстов в GPU
+    // (например, после возврата из полноэкранного режима, Alt+Tab или восстановления контекста)
+    forceRepaintAll() {
+      if (stageState && stageState.visible && !stageState.isContextLost) {
+        stageState.forceFullUpload = true;
+        stageState.forceLeftUpload = true;
+        stageState.forceRightUpload = true;
+        renderStageFrame(stageState, 0);
+      }
+      for (const rowState of rowsMap.values()) {
+        if (rowState.isContextLost || !rowState.buf32 || !rowState.imgData) continue;
+        rowState.renderedStatic = false;
+        commitRowCanvas(rowState);
+      }
     },
 
     stepStage(deltaSeconds) {
@@ -3343,23 +3529,62 @@ function normalizeBackgroundMode(rawMode) {
   return DEFAULT_BACKGROUND_MODE;
 }
 
-// Определяет ступень перегрева модели (0 = Low, 1 = Medium, 2 = High, 3 = Extra High).
-// Сначала проверяем явный суффикс усилия, и только потом семейство модели.
-function classifyModelTier(rawLabel) {
-  const normalizedLabel = String(rawLabel || '').replace(/[_/]+/g, ' ').trim();
-  if (!normalizedLabel) return MODEL_TIER_MEDIUM;
+// Разделяет склеенные соседние <span> из trigger.textContent (например «Gemini NeonСверхвысокий» или «Gemini NeonExtra High»)
+function normalizeModelTierLabel(rawLabel) {
+  return String(rawLabel || '')
+    .replace(/[_/]+/g, ' ')
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Za-z0-9])([\p{Script=Cyrillic}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])/gu, '$1 $2')
+    .replace(/([\p{Script=Cyrillic}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])([A-Za-z0-9])/gu, '$1 $2')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
-  if (/\b(?:x-?high|xhigh|extra[\s-]*high|ultra[\s-]*high|xh|max(?:\s*effort|\s*thinking)?)\b/i.test(normalizedLabel)) {
+// Ищет явное обозначение уровня мышления (EN / RU / DE / FR / ES / PT / CJK / KO); возвращает -1, если его нет
+function detectExplicitEffortTier(rawLabel) {
+  const normalizedLabel = normalizeModelTierLabel(rawLabel);
+  if (!normalizedLabel) return -1;
+
+  const isExtraHighEn = /\b(?:x[\s-]*high|extra[\s-]*high|ultra[\s-]*high|xh|max(?:\s*effort|\s*thinking)?)\b/i.test(normalizedLabel);
+  const isExtraHighLoc = /(?:^|[^\p{L}\p{N}])(?:сверхвысо\p{L}*|экстра[\s-]*высо\p{L}*|ультра[\s-]*высо\p{L}*|максимальн\p{L}*|sehr\s+hoch|tr[eè]s\s+[eé]lev[eé]\p{L}*|tr[eè]s\s+haut\p{L}*|muy\s+alt[oa]|muito\s+alt[oa]|extra\s+alt[oa]|extra\s+hoch)(?=$|[^\p{L}\p{N}])/iu.test(normalizedLabel);
+  const isExtraHighCjk = /(?:超高|极高|極高|最高|초고|매우\s*높음)/.test(normalizedLabel);
+  if (isExtraHighEn || isExtraHighLoc || isExtraHighCjk) {
     return MODEL_TIER_EXTRA_HIGH;
   }
-  if (/\blow\b/i.test(normalizedLabel)) {
+
+  const isLowEn = /\b(?:low|minimal|off|none)\b/i.test(normalizedLabel);
+  const isLowLoc = /(?:^|[^\p{L}\p{N}])(?:низк\p{L}*|минимальн\p{L}*|слаб\p{L}*|выкл\p{L}*|нет|niedrig\p{L}*|faible|bas(?:se)?|baj[oa]|baix[oa])(?=$|[^\p{L}\p{N}])/iu.test(normalizedLabel);
+  const isLowCjk = /(?:低|낮음)/.test(normalizedLabel);
+  if (isLowEn || isLowLoc || isLowCjk) {
     return MODEL_TIER_LOW;
   }
-  if (/\b(?:med(?:ium)?|balanced)\b/i.test(normalizedLabel)) {
+
+  const isMediumEn = /\b(?:med(?:ium)?|balanced)\b/i.test(normalizedLabel);
+  const isMediumLoc = /(?:^|[^\p{L}\p{N}])(?:средн\p{L}*|сбалансирован\p{L}*|mittel|moyen(?:ne)?|medi[oa])(?=$|[^\p{L}\p{N}])/iu.test(normalizedLabel);
+  const isMediumCjk = /(?:中|보통|중간)/.test(normalizedLabel);
+  if (isMediumEn || isMediumLoc || isMediumCjk) {
     return MODEL_TIER_MEDIUM;
   }
-  if (/\bhigh\b/i.test(normalizedLabel)) {
+
+  const isHighEn = /\bhigh\b/i.test(normalizedLabel);
+  const isHighLoc = /(?:^|[^\p{L}\p{N}])(?:высок\p{L}*|hoch|hoh\p{L}*|[eé]lev[eé]\p{L}*|haut\p{L}*|alt[oa])(?=$|[^\p{L}\p{N}])/iu.test(normalizedLabel);
+  const isHighCjk = /(?:高|높음)/.test(normalizedLabel);
+  if (isHighEn || isHighLoc || isHighCjk) {
     return MODEL_TIER_HIGH;
+  }
+
+  return -1;
+}
+
+// Определяет ступень перегрева модели (0 = Low, 1 = Medium, 2 = High, 3 = Extra High).
+// Сначала проверяем явный суффикс усилия (включая локализованные названия), и только потом семейство модели.
+function classifyModelTier(rawLabel) {
+  const normalizedLabel = normalizeModelTierLabel(rawLabel);
+  if (!normalizedLabel) return MODEL_TIER_MEDIUM;
+
+  const explicitEffortTier = detectExplicitEffortTier(normalizedLabel);
+  if (explicitEffortTier >= 0) {
+    return explicitEffortTier;
   }
 
   if (/\b(?:orchestrator|ultra)\b/i.test(normalizedLabel)) {
@@ -3388,10 +3613,21 @@ function buildReduxModelLookup(reduxState) {
     const modelConfig = modelConfigs[configIndex];
     if (!modelConfig) continue;
 
-    const modelLabel = String(
+    let modelLabel = String(
       modelConfig.label || modelConfig.displayName || modelConfig.modelId || ''
     ).trim();
     if (!modelLabel) continue;
+
+    const aliasValue = modelConfig.modelOrAlias?.alias;
+    // Если локализованный label не содержит явного суффикса усилия, добираем подсказку из alias/modelId
+    if (detectExplicitEffortTier(modelLabel) < 0) {
+      const hintSource = [aliasValue, modelConfig.modelId].find(
+        (candidate) => candidate && detectExplicitEffortTier(candidate) >= 0
+      );
+      if (hintSource) {
+        modelLabel = `${modelLabel} ${String(hintSource).trim()}`;
+      }
+    }
 
     const choiceValue = (
       modelConfig.modelOrAlias?.choice?.value ??
@@ -3402,7 +3638,6 @@ function buildReduxModelLookup(reduxState) {
       lookupById.set(String(choiceValue), modelLabel);
     }
 
-    const aliasValue = modelConfig.modelOrAlias?.alias;
     if (aliasValue !== undefined && aliasValue !== null && aliasValue !== '') {
       lookupById.set(String(aliasValue), modelLabel);
     }
@@ -3569,22 +3804,10 @@ function isBackgroundEco() {
 function scheduleNextFrame() {
   if (isDocumentHidden || isBackgroundPaused() || !engine.hasActive()) return;
 
-  // В эконом-режиме не будим Worker через 144 Гц rAF — используем редкий таймер на 9 FPS
-  if (isBackgroundEco()) {
-    if (rafId) {
-      self.cancelAnimationFrame(rafId);
-      rafId = 0;
-    }
-    if (!timerId) {
-      const ecoDelayMs = Math.max(Math.round(UNFOCUSED_INTERVAL_MS), Math.round(frameIntervalMs || 0));
-      timerId = self.setTimeout(() => {
-        timerId = 0;
-        runWorkerLoop(performance.now());
-      }, ecoDelayMs);
-    }
-    return;
-  }
-
+  // Всегда держим OffscreenCanvas синхронизированным с BeginFrame (rAF), даже в эконом-режиме:
+  // в Chromium коммит через setTimeout мимо rAF при потере фокуса/fullscreen может сбросить
+  // Viz-поверхность OffscreenCanvas в сплошной белый цвет (#FFFFFF). В eco-режиме пустые тики
+  // rAF мгновенно выходят без putImageData и почти не тратят GPU.
   if (hasWorkerRaf) {
     if (timerId) {
       self.clearTimeout(timerId);
@@ -3593,8 +3816,12 @@ function scheduleNextFrame() {
     if (!rafId) rafId = self.requestAnimationFrame(runWorkerLoop);
     return;
   }
+
   if (!timerId) {
-    const delayMs = Math.max(${MIN_FRAME_ANIMATION_DT_MS}, Math.floor(frameIntervalMs > 0 ? frameIntervalMs : ${MIN_FRAME_ANIMATION_DT_MS}));
+    const baseDelayMs = isBackgroundEco()
+      ? Math.max(Math.round(UNFOCUSED_INTERVAL_MS), Math.round(frameIntervalMs || 0))
+      : Math.floor(frameIntervalMs > 0 ? frameIntervalMs : ${MIN_FRAME_ANIMATION_DT_MS});
+    const delayMs = Math.max(${MIN_FRAME_ANIMATION_DT_MS}, baseDelayMs);
     timerId = self.setTimeout(() => {
       timerId = 0;
       runWorkerLoop(performance.now());
@@ -3731,6 +3958,8 @@ self.onmessage = (event) => {
       engine.setStage(message.canvas, {
         ...message,
         onSurfaceChange: (surface) => self.postMessage({ type: 'stage-surface', ...surface }),
+        onContextLost: () => self.postMessage({ type: 'context-lost' }),
+        onContextRestored: () => self.postMessage({ type: 'context-restored' }),
       });
       if (!isDocumentHidden && !isBackgroundPaused() && engine.hasActive()) scheduleNextFrame();
       break;
@@ -3749,7 +3978,12 @@ self.onmessage = (event) => {
       if (!engine.hasActive()) stopWorkerLoop();
       break;
     case 'row-init':
-      engine.addRow(message.id, message.canvas, message);
+      engine.addRow(message.id, message.canvas, {
+        ...message,
+        onRowReady: (rowId) => self.postMessage({ type: 'row-ready', id: rowId }),
+        onContextLost: () => self.postMessage({ type: 'context-lost' }),
+        onContextRestored: () => self.postMessage({ type: 'context-restored' }),
+      });
       if (!isDocumentHidden && !isBackgroundPaused() && engine.hasActive()) scheduleNextFrame();
       break;
     case 'row-update':
@@ -3758,6 +3992,9 @@ self.onmessage = (event) => {
     case 'row-destroy':
       engine.removeRow(message.id);
       if (!engine.hasActive()) stopWorkerLoop();
+      break;
+    case 'force-repaint':
+      engine.forceRepaintAll();
       break;
   }
 };`;
@@ -3981,12 +4218,173 @@ function applyStageSurfaceLayout(mount, surface) {
 }
 
 // Переводит фоновый canvas и узкие боковые крылья в режим OffscreenCanvas внутри Web Worker без рывка фазы
+function clearContextRecoveryTimer() {
+  if (workerRuntime.contextRecoveryTimerId) {
+    clearTimeout(workerRuntime.contextRecoveryTimerId);
+    workerRuntime.contextRecoveryTimerId = 0;
+  }
+}
+
+// Скрывает или возвращает видимость GPU-холстов во время восстановления контекста,
+// чтобы пользователь никогда не увидел белые прямоугольники-заглушки Chromium Viz
+function setCanvasSurfacesHiddenForRecovery(isHidden) {
+  workerRuntime.isSurfaceHiddenForRecovery = isHidden;
+  const visibilityValue = isHidden ? 'hidden' : '';
+  if (stageMount?.host?.isConnected) {
+    stageMount.host.style.visibility = visibilityValue;
+  }
+  if (sidebarRuntime.fxLayerState?.layerElement?.isConnected) {
+    sidebarRuntime.fxLayerState.layerElement.style.visibility = visibilityValue;
+  }
+}
+
+function requestForceRepaintAll() {
+  if (isDisposed || document.hidden) return;
+  if (postWorkerMessage({ type: 'force-repaint' })) {
+    return;
+  }
+  if (workerRuntime.localEngine) {
+    workerRuntime.localEngine.forceRepaintAll();
+  }
+}
+
+// Пересоздаёт свежие 2D-холсты на главном потоке, если OffscreenCanvas в Worker потерял GPU-контекст
+// или сам Worker завершился с ошибкой после передачи управления
+function fallbackFromWorkerToLocalCanvases() {
+  clearContextRecoveryTimer();
+  workerRuntime.status = 'failed';
+  terminateWorker();
+  if (isDisposed) return;
+
+  const localEngine = ensureLocalEngine();
+
+  if (stageMount?.host?.isConnected && stageMount.isTransferred) {
+    const freshCanvas = createStageCanvasElement(true);
+    const freshLeftCanvas = createStageCanvasElement(true);
+    const freshRightCanvas = createStageCanvasElement(true);
+    const cols = Math.max(16, Math.ceil(stageMount.widthPx / pixelCellPx));
+    const rows = Math.max(12, Math.ceil(stageMount.heightPx / pixelCellPx));
+    freshCanvas.style.width = `${cols * pixelCellPx}px`;
+    freshCanvas.style.height = `${rows * pixelCellPx}px`;
+
+    const previousCanvas = stageMount.canvas;
+    const previousLeftCanvas = stageMount.leftCanvas;
+    const previousRightCanvas = stageMount.rightCanvas;
+
+    stageMount.host.appendChild(freshCanvas);
+    stageMount.host.appendChild(freshLeftCanvas);
+    stageMount.host.appendChild(freshRightCanvas);
+    stageMount.canvas = freshCanvas;
+    stageMount.leftCanvas = freshLeftCanvas;
+    stageMount.rightCanvas = freshRightCanvas;
+    stageMount.isTransferred = false;
+    stageMount.surfaceMode = '';
+
+    const activeMount = stageMount;
+    localEngine.setStage(freshCanvas, {
+      leftCanvas: freshLeftCanvas,
+      rightCanvas: freshRightCanvas,
+      widthPx: activeMount.widthPx,
+      heightPx: activeMount.heightPx,
+      mode: activeMount.mode,
+      intensity: activeMount.targetIntensity,
+      targetIntensity: activeMount.targetIntensity,
+      modelTier: activeMount.modelTier,
+      colLeftCell: activeMount.colLeftCell,
+      colRightCell: activeMount.colRightCell,
+      occlX0: activeMount.occlX0,
+      occlY0: activeMount.occlY0,
+      occlX1: activeMount.occlX1,
+      occlY1: activeMount.occlY1,
+      reduced: ctx.state.isMotionReduced(),
+      visible: activeMount.isVisible,
+      onSurfaceChange: (surface) => applyStageSurfaceLayout(activeMount, surface),
+      onContextLost: () => handleCanvasContextLost(false),
+      onContextRestored: () => handleCanvasContextRestored(false),
+    });
+
+    if (previousCanvas && previousCanvas !== freshCanvas) previousCanvas.remove();
+    if (previousLeftCanvas && previousLeftCanvas !== freshLeftCanvas) previousLeftCanvas.remove();
+    if (previousRightCanvas && previousRightCanvas !== freshRightCanvas) previousRightCanvas.remove();
+  }
+
+  for (const rowMount of rowMounts.values()) {
+    if (!rowMount.isTransferred || !rowMount.rowElement?.isConnected) continue;
+    const freshCanvas = document.createElement('canvas');
+    freshCanvas.className = 'ag-cr-pe-row-fire';
+    freshCanvas.setAttribute('aria-hidden', 'true');
+    freshCanvas.setAttribute('data-ag-cr-owned', '1');
+    const cols = Math.max(18, Math.round(rowMount.widthPx / ROW_CELL_PX) + 4);
+    const rows = Math.max(16, Math.round(rowMount.heightPx / ROW_CELL_PX) + ROW_TOP_PAD_CELLS + 1);
+    freshCanvas.style.width = `${cols * ROW_CELL_PX}px`;
+    freshCanvas.style.height = `${rows * ROW_CELL_PX}px`;
+    if (rowMount.canvas?.style?.transform) {
+      freshCanvas.style.transform = rowMount.canvas.style.transform;
+    }
+    if (rowMount.canvas?.style?.clipPath) {
+      freshCanvas.style.clipPath = rowMount.canvas.style.clipPath;
+    }
+    if (rowMount.isHiddenOut) {
+      freshCanvas.style.display = 'none';
+    }
+
+    const previousCanvas = rowMount.canvas;
+    const parentElement = previousCanvas?.parentElement || sidebarRuntime.fxLayerState?.layerElement || rowMount.rowElement;
+    parentElement.appendChild(freshCanvas);
+    rowMount.canvas = freshCanvas;
+    rowMount.isTransferred = false;
+
+    localEngine.addRow(rowMount.id, freshCanvas, {
+      widthPx: rowMount.widthPx,
+      heightPx: rowMount.heightPx,
+      kind: rowMount.kind,
+      overheatTier: rowMount.overheatTier,
+      instant: true,
+      reduced: ctx.state.isMotionReduced(),
+      onContextLost: () => handleCanvasContextLost(false),
+      onContextRestored: () => handleCanvasContextRestored(false),
+    });
+
+    if (previousCanvas && previousCanvas !== freshCanvas) {
+      previousCanvas.remove();
+    }
+  }
+
+  setCanvasSurfacesHiddenForRecovery(false);
+  ensureLocalLoop();
+}
+
+function handleCanvasContextLost(isFromWorker) {
+  if (isDisposed) return;
+  setCanvasSurfacesHiddenForRecovery(true);
+  if (!isFromWorker || workerRuntime.contextRecoveryTimerId) return;
+
+  // Если Chromium не восстановит OffscreenCanvas за 650 мс — пересобираем чистые 2D-холсты на главном потоке
+  workerRuntime.contextRecoveryTimerId = setTimeout(() => {
+    workerRuntime.contextRecoveryTimerId = 0;
+    if (!isDisposed && workerRuntime.isSurfaceHiddenForRecovery) {
+      fallbackFromWorkerToLocalCanvases();
+    }
+  }, CONTEXT_RECOVERY_TIMEOUT_MS);
+}
+
+function handleCanvasContextRestored(isFromWorker) {
+  if (isDisposed) return;
+  if (isFromWorker) {
+    clearContextRecoveryTimer();
+  }
+  setCanvasSurfacesHiddenForRecovery(false);
+  requestForceRepaintAll();
+}
+
 function promoteStageMountToWorker(stageSnapshot) {
   if (!stageMount || stageMount.isTransferred || !stageMount.host?.isConnected) {
     return true;
   }
   try {
-    const freshCanvas = createStageCanvasElement(false);
+    // Все три новых OffscreenCanvas стартуют скрытыми и показываются только после первого
+    // putImageData + сообщения stage-surface из Worker, исключая вспышку пустой белой поверхности
+    const freshCanvas = createStageCanvasElement(true);
     const freshLeftCanvas = createStageCanvasElement(true);
     const freshRightCanvas = createStageCanvasElement(true);
     const cols = Math.max(16, Math.ceil(stageMount.widthPx / pixelCellPx));
@@ -4063,6 +4461,7 @@ function promoteRowMountsToWorker() {
       const rows = Math.max(16, Math.round(rowMount.heightPx / ROW_CELL_PX) + ROW_TOP_PAD_CELLS + 1);
       freshCanvas.style.width = `${cols * ROW_CELL_PX}px`;
       freshCanvas.style.height = `${rows * ROW_CELL_PX}px`;
+      freshCanvas.style.visibility = 'hidden';
       if (rowMount.canvas?.style?.transform) {
         freshCanvas.style.transform = rowMount.canvas.style.transform;
       }
@@ -4146,6 +4545,21 @@ function ensureWorkerProbed() {
         }
         return;
       }
+      if (message?.type === 'row-ready') {
+        const readyMount = rowMountsById.get(message.id);
+        if (!isDisposed && readyMount?.canvas) {
+          readyMount.canvas.style.visibility = '';
+        }
+        return;
+      }
+      if (message?.type === 'context-lost') {
+        handleCanvasContextLost(true);
+        return;
+      }
+      if (message?.type === 'context-restored') {
+        handleCanvasContextRestored(true);
+        return;
+      }
       if (message?.type !== 'pong' || workerRuntime.status !== 'probing') return;
       if (workerRuntime.probeTimerId) {
         clearTimeout(workerRuntime.probeTimerId);
@@ -4168,9 +4582,7 @@ function ensureWorkerProbed() {
     };
 
     workerRuntime.worker.onerror = () => {
-      workerRuntime.status = 'failed';
-      terminateWorker();
-      ensureLocalLoop();
+      fallbackFromWorkerToLocalCanvases();
     };
 
     workerRuntime.worker.postMessage({ type: 'ping' });
@@ -4193,11 +4605,40 @@ function ensureWorkerProbed() {
 // 6. Взаимодействие с Antigravity: модель, сцена, геометрия и скролл
 // ============================================================================
 
-// Определяет ступень мощности модели в активном чате (SDK -> кнопка селектора в композере -> Redux)
-function readActiveModelTier(activeView, reduxState, modelLookup, activeConversationId) {
-  let modelLabel = String(ctx.state.getActiveModelLabel?.() || '').trim();
+// Читает текст нативного селектора модели, разделяя вложенные <span> пробелом (иначе в textContent
+// название и суффикс усилия склеиваются без пробела, например «Gemini NeonСверхвысокий»)
+function readNativeModelTriggerLabel(activeView) {
+  const searchScope = activeView?.isConnected ? activeView : document;
+  const triggers = searchScope.querySelectorAll?.('[data-testid="model-selector-trigger"]') || [];
+  for (let i = 0; i < triggers.length; i += 1) {
+    const triggerElement = triggers[i];
+    if (!triggerElement?.isConnected || triggerElement.offsetParent === null) continue;
+    if (triggerElement.closest?.('[data-testid="subagent-tab-conversation"], [data-testid="side-panel-v2"]')) {
+      continue;
+    }
+    const baseText = String(triggerElement.textContent || '').trim();
+    const suffixSpans = triggerElement.querySelectorAll?.(':scope > span > span.opacity-70') || [];
+    const suffixParts = [];
+    for (let spanIndex = 0; spanIndex < suffixSpans.length; spanIndex += 1) {
+      const partText = String(suffixSpans[spanIndex].textContent || '').trim();
+      if (partText) suffixParts.push(partText);
+    }
+    if (suffixParts.length > 0) {
+      return `${baseText} ${suffixParts.join(' ')}`.trim();
+    }
+    if (baseText) return baseText;
+  }
+  return '';
+}
 
-  if (!modelLabel) {
+// Определяет ступень мощности модели в активном чате (SDK -> DOM-триггер -> кнопки композера -> Redux)
+function readActiveModelTier(activeView, reduxState, modelLookup, activeConversationId) {
+  let domModelLabel = (
+    String(ctx.state.getActiveModelLabel?.() || '').trim() ||
+    readNativeModelTriggerLabel(activeView)
+  );
+
+  if (!domModelLabel) {
     const searchScope = activeView?.isConnected ? activeView : document;
     const composerElement = searchScope.querySelector?.('[data-testid="agent-input-box"], .surface-composer-card');
     const buttonContainer = composerElement ? (composerElement.parentElement || composerElement) : null;
@@ -4206,17 +4647,24 @@ function readActiveModelTier(activeView, reduxState, modelLookup, activeConversa
     for (let buttonIndex = 0; buttonIndex < buttons.length; buttonIndex += 1) {
       const buttonElement = buttons[buttonIndex];
       if (!buttonElement?.isConnected || buttonElement.offsetParent === null) continue;
-      const buttonText = String(buttonElement.textContent || '').trim();
+      const buttonText = normalizeModelTierLabel(buttonElement.textContent);
       if (!buttonText || buttonText.length > 64) continue;
       if (/\b(?:gemini|claude|gpt|opus|sonnet|haiku|flash|neon|carbon|helium|hydrogen|orchestrator|deepseek|qwen|llama)\b/i.test(buttonText)) {
-        modelLabel = buttonText;
+        domModelLabel = buttonText;
         break;
       }
     }
   }
 
-  if (!modelLabel && reduxState) {
-    modelLabel = resolveConversationModelLabel(reduxState, modelLookup, activeConversationId, null, true);
+  let modelLabel = domModelLabel;
+  // Если DOM-кнопка не дала явного суффикса усилия (например, редкая локализация), добираем каноническое имя из Redux
+  if (reduxState && (!modelLabel || detectExplicitEffortTier(modelLabel) < 0)) {
+    const reduxModelLabel = resolveConversationModelLabel(reduxState, modelLookup, activeConversationId, null, true);
+    if (reduxModelLabel) {
+      if (!modelLabel || detectExplicitEffortTier(reduxModelLabel) >= 0) {
+        modelLabel = reduxModelLabel;
+      }
+    }
   }
 
   if (modelLabel) {
@@ -4963,7 +5411,7 @@ function createStageMount(stageRoot, initialMode, activeView, chatRoot, initialI
   hostElement.setAttribute('aria-hidden', 'true');
   hostElement.setAttribute('data-ag-cr-owned', '1');
 
-  const canvasElement = createStageCanvasElement(false);
+  const canvasElement = createStageCanvasElement(true);
   const leftCanvasElement = createStageCanvasElement(true);
   const rightCanvasElement = createStageCanvasElement(true);
   hostElement.appendChild(canvasElement);
@@ -5000,7 +5448,7 @@ function createStageMount(stageRoot, initialMode, activeView, chatRoot, initialI
     rightCanvas: rightCanvasElement,
     topFadeElement,
     bottomFadeElement,
-    surfaceMode: 'full',
+    surfaceMode: '',
     mode: initialMode,
     activeView: activeView || null,
     chatRoot: chatRoot || null,
@@ -5119,6 +5567,8 @@ function createStageMount(stageRoot, initialMode, activeView, chatRoot, initialI
     leftCanvas: leftCanvasElement,
     rightCanvas: rightCanvasElement,
     onSurfaceChange: (surface) => applyStageSurfaceLayout(mount, surface),
+    onContextLost: () => handleCanvasContextLost(false),
+    onContextRestored: () => handleCanvasContextRestored(false),
   });
   ensureLocalLoop();
   return mount;
@@ -6614,17 +7064,23 @@ function ensureRowMount(rowElement, kind, overheatTier = -1) {
 
   if (workerRuntime.status === 'ready' && workerRuntime.worker) {
     try {
+      canvasElement.style.visibility = 'hidden';
       const offscreenCanvas = canvasElement.transferControlToOffscreen();
       rowMount.isTransferred = true;
       workerRuntime.worker.postMessage({ type: 'row-init', id: rowId, canvas: offscreenCanvas, ...initPayload }, [offscreenCanvas]);
       return rowMount;
     } catch {
       // Откатываемся на локальный движок при ошибке OffscreenCanvas
+      canvasElement.style.visibility = '';
       rowMount.isTransferred = false;
     }
   }
 
-  ensureLocalEngine().addRow(rowId, canvasElement, initPayload);
+  ensureLocalEngine().addRow(rowId, canvasElement, {
+    ...initPayload,
+    onContextLost: () => handleCanvasContextLost(false),
+    onContextRestored: () => handleCanvasContextRestored(false),
+  });
   ensureLocalLoop();
   return rowMount;
 }
@@ -7292,7 +7748,9 @@ ctx.settings.onChange((nextSettings) => {
   if (stageMount) {
     measureStageBounds(stageMount, pixelCellPx !== previousCellPx);
   }
-  if (pixelCellPx !== previousCellPx) {
+  if (settings.chatTransitionEnabled === false) {
+    cancelChatSwitchTransition(true);
+  } else if (pixelCellPx !== previousCellPx || !viewTransitionState.isCssInjected) {
     ensureFireWaveCss();
   }
   syncAll(true);
@@ -7303,6 +7761,7 @@ function setWindowFocusedState(nextFocused) {
   isWindowFocused = nextFocused;
   postWorkerMessage({ type: 'focus', focused: nextFocused });
   if (nextFocused && !document.hidden && !isDisposed) {
+    requestForceRepaintAll();
     syncAll(true);
   }
 }
@@ -7310,7 +7769,16 @@ function setWindowFocusedState(nextFocused) {
 ctx.addEventListener(document, 'visibilitychange', () => {
   postWorkerMessage({ type: 'visibility', hidden: Boolean(document.hidden) });
   if (!document.hidden && !isDisposed) {
+    requestForceRepaintAll();
     syncAll(true);
+  }
+});
+
+// Переключение полноэкранного режима на Windows может сбросить композиторские поверхности OffscreenCanvas —
+// принудительно перезаливаем все активные холсты сразу после смены режима
+ctx.addEventListener(document, 'fullscreenchange', () => {
+  if (!document.hidden && !isDisposed) {
+    requestForceRepaintAll();
   }
 });
 
@@ -7342,6 +7810,7 @@ ctx.addEventListener(document, 'click', (clickEvent) => {
 
   // Перехватываем обычный клик пользователя по другому чату в сайдбаре для плавной волны перехода
   const canInterceptChatSwitch = (
+    settings.chatTransitionEnabled !== false &&
     clickEvent.isTrusted &&
     !shouldBypassSwitchClick &&
     clickEvent.button === 0 &&
@@ -7384,12 +7853,22 @@ ctx.addEventListener(document, 'click', (clickEvent) => {
 }, { capture: true });
 
 // Начальная инициализация и периодическая синхронизация состояния
+if (typeof ctx.i18n?.onChange === 'function') {
+  ctx.i18n.onChange(() => {
+    if (!isDisposed) {
+      syncAll(true);
+    }
+  });
+}
 syncAll(true);
-ensureFireWaveCss();
+if (settings.chatTransitionEnabled !== false) {
+  ensureFireWaveCss();
+}
 ctx.setInterval(() => syncAll(false), SYNC_INTERVAL_MS);
 
 ctx.onDispose(() => {
   isDisposed = true;
+  clearContextRecoveryTimer();
   if (windowBlurTimerId) {
     clearTimeout(windowBlurTimerId);
     windowBlurTimerId = 0;

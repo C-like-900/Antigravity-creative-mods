@@ -1,7 +1,7 @@
 {
   "id": "pixel-ember",
   "name": "Pixel Ember",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "author": "Antigravity Creative",
   "description": "Живая пиксельная тема с физикой огня, искрами, умным сплит-режимом и горящими/перегорающими/тлеющими чатами в сайдбаре.",
   "icon": "icon.svg",
@@ -88,6 +88,65 @@
       "label": "Перегрев",
       "description": "В простое огонь всегда базовый, а при работе разгорается по мощности модели — на XHigh добавляет фиолетовый оттенок перегрева по краям пламени.",
       "default": true
+    },
+    {
+      "key": "chatTransitionEnabled",
+      "type": "toggle",
+      "label": "Огненный переход между чатами",
+      "description": "Плавная пиксельная волна огня при переключении между диалогами в сайдбаре.",
+      "default": true
     }
-  ]
+  ],
+  "i18n": {
+    "en": {
+      "description": "Live pixel fire theme with realistic flame physics, sparks, smart split-view wings, and burning/smoldering sidebar chats.",
+      "sections": {
+        "Производительность": {
+          "label": "Performance",
+          "description": "Pixel cell size and Web Worker engine frame rate."
+        },
+        "Эффекты огня": {
+          "label": "Fire effects"
+        }
+      },
+      "settings": {
+        "pixelSize": {
+          "label": "Background pixel size",
+          "description": "Cell size of the pixel flame in chats and on the Home screen."
+        },
+        "fpsLimit": {
+          "label": "Frame rate",
+          "description": "From power-saving 16 FPS up to 240 FPS or automatic monitor refresh rate.",
+          "options": {
+            "0": "Auto (monitor refresh rate)"
+          }
+        },
+        "backgroundMode": {
+          "label": "Background fire",
+          "description": "Reduces GPU usage when the Antigravity window is unfocused or covered by another app.",
+          "options": {
+            "eco": "9 FPS",
+            "pause": "Pause",
+            "full": "Full speed"
+          }
+        },
+        "chatFireEnabled": {
+          "label": "Side fire in chats",
+          "description": "Live flames along the left and right edges of the conversation view."
+        },
+        "sidebarFireEnabled": {
+          "label": "Fire around active chats",
+          "description": "Flames around running tasks, burnout flare on completion, and smoldering embers in the sidebar."
+        },
+        "overheatEnabled": {
+          "label": "Overheat",
+          "description": "Calm base flame while idle; scales with model effort while running, adding a purple overheat edge on Extra High."
+        },
+        "chatTransitionEnabled": {
+          "label": "Fire chat transition",
+          "description": "Smooth pixel fire wave when switching between conversations in the sidebar."
+        }
+      }
+    }
+  }
 }

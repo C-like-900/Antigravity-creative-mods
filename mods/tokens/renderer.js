@@ -19,7 +19,10 @@
 
 const SIDEBAR_PAGE_ID = 'tokens';
 const SIDEBAR_PAGE_ORDER = 20;
-const DEFAULT_SIDEBAR_LABEL = 'Tokens';
+const DEFAULT_SIDEBAR_LABELS = {
+  ru: 'Токены',
+  en: 'Tokens',
+};
 
 const ACCOUNTS_MOD_ID = 'accounts';
 const PIXEL_EMBER_MOD_ID = 'pixel-ember';
@@ -90,6 +93,9 @@ const I18N = {
     navHistory: 'История',
     refresh: 'Обновить',
     themeBtn: 'Тема',
+    langTitleAuto: (code) => `Язык: Авто (${code})`,
+    langTitleManual: (code) => `Язык: ${code}`,
+    subagentTitle: 'Сабагент',
     copyReport: 'Копировать',
     copiedReport: 'Отчёт скопирован',
     gHour: 'Час',
@@ -181,6 +187,9 @@ const I18N = {
     navHistory: 'History',
     refresh: 'Refresh',
     themeBtn: 'Theme',
+    langTitleAuto: (code) => `Language: Auto (${code})`,
+    langTitleManual: (code) => `Language: ${code}`,
+    subagentTitle: 'Subagent',
     copyReport: 'Copy',
     copiedReport: 'Report copied',
     gHour: 'Hour',
@@ -1588,6 +1597,16 @@ const SHADOW_CSS = `
 const escapeHtml = ctx.dom.escapeHtml;
 const initialSettings = ctx.settings.all();
 
+/**
+ * Нормализует сохранённую настройку языка ('auto' | 'ru' | 'en').
+ */
+function normalizeLangPreference(rawLang) {
+  if (rawLang === 'ru' || rawLang === 'en') {
+    return rawLang;
+  }
+  return 'auto';
+}
+
 // Единое состояние дашборда (фильтры, активная вкладка, интеграции и последний снимок аналитики).
 const uiState = {
   analyticsData: null,
@@ -1595,7 +1614,8 @@ const uiState = {
   isRefreshing: false,
   activePage: 'overview',
   historyTab: 'periods',
-  lang: initialSettings.lang === 'en' ? 'en' : 'ru',
+  langPreference: normalizeLangPreference(initialSettings.lang),
+  customSidebarLabel: String(initialSettings.sidebarLabel || '').trim(),
   themePreset: initialSettings.themePreset || 'auto',
   customColors: { ...THEME_PRESETS.ember },
   range: initialSettings.defaultRange || '30d',
@@ -1635,10 +1655,49 @@ let activeOutsideMenuCleanup = null;
 // ============================================================================
 
 /**
- * Возвращает словарь строк для текущего языка интерфейса.
+ * Читает активную локаль интерфейса Antigravity через единый SDK ядра (`ctx.i18n`).
+ */
+function getHostLocale() {
+  try {
+    const coreLocale = ctx.i18n?.getLocale?.() || ctx.state?.getLocale?.();
+    if (coreLocale === 'ru' || coreLocale === 'en') {
+      return coreLocale;
+    }
+  } catch {
+    // Если ядро ещё не готово, опираемся на локаль окружения ниже.
+  }
+  const browserLang = String(typeof navigator !== 'undefined' ? navigator.language || '' : '').toLowerCase();
+  return browserLang.startsWith('ru') ? 'ru' : 'en';
+}
+
+/**
+ * Возвращает эффективный язык интерфейса дашборда ('ru' | 'en') с учётом режима 'auto'.
+ */
+function resolveActiveLocale() {
+  if (uiState.langPreference === 'ru' || uiState.langPreference === 'en') {
+    return uiState.langPreference;
+  }
+  return getHostLocale();
+}
+
+/**
+ * Вычисляет подпись пункта в левом сайдбаре: сохраняет пользовательский текст,
+ * а при пустой настройке подбирает «Токены» / «Tokens» по активному языку.
+ */
+function resolveSidebarLabel() {
+  if (uiState.customSidebarLabel) {
+    return uiState.customSidebarLabel;
+  }
+  const activeLocale = resolveActiveLocale();
+  return DEFAULT_SIDEBAR_LABELS[activeLocale] || DEFAULT_SIDEBAR_LABELS.en;
+}
+
+/**
+ * Возвращает словарь строк для текущего активного языка интерфейса.
  */
 function getDictionary() {
-  return I18N[uiState.lang] || I18N.ru;
+  const activeLocale = resolveActiveLocale();
+  return I18N[activeLocale] || I18N.en;
 }
 
 /**
@@ -1662,7 +1721,7 @@ function formatCompactNumber(rawValue) {
  * Форматирует целое число с разделителями разрядов в соответствии с выбранным языком.
  */
 function formatExactNumber(rawValue) {
-  const locale = uiState.lang === 'ru' ? 'ru-RU' : 'en-US';
+  const locale = resolveActiveLocale() === 'ru' ? 'ru-RU' : 'en-US';
   return Math.round(Number(rawValue || 0)).toLocaleString(locale);
 }
 
@@ -1673,12 +1732,13 @@ function formatDateLabel(dateKey) {
   if (!dateKey || dateKey.length < 10) {
     return dateKey || '';
   }
+  const activeLocale = resolveActiveLocale();
   const [yearText, monthText, dayText] = dateKey.split('-');
-  const monthNames = SHORT_MONTHS_LOWER[uiState.lang] || SHORT_MONTHS_LOWER.ru;
+  const monthNames = SHORT_MONTHS_LOWER[activeLocale] || SHORT_MONTHS_LOWER.en;
   const monthIndex = Math.max(0, Math.min(11, Number(monthText) - 1));
   const dayNumber = Number(dayText);
 
-  if (uiState.lang === 'ru') {
+  if (activeLocale === 'ru') {
     return `${dayNumber} ${monthNames[monthIndex]} ${yearText}`;
   }
   return `${monthNames[monthIndex]} ${dayNumber}, ${yearText}`;
@@ -1697,8 +1757,9 @@ function formatBucketShortLabel(bucketItem, groupBy) {
   }
 
   if (groupBy === 'month') {
+    const activeLocale = resolveActiveLocale();
     const [yearText, monthText] = bucketKey.split('-');
-    const monthNames = SHORT_MONTHS_TITLE[uiState.lang] || SHORT_MONTHS_TITLE.ru;
+    const monthNames = SHORT_MONTHS_TITLE[activeLocale] || SHORT_MONTHS_TITLE.en;
     const monthIndex = Math.max(0, Math.min(11, Number(monthText) - 1));
     return `${monthNames[monthIndex]} ${yearText}`;
   }
@@ -2761,7 +2822,9 @@ function renderBucketDetailPanelHtml(bucketDetail, isAccountsEnabled) {
   const conversationsHtml = topConversations.length
     ? topConversations
         .map((conversation) => {
-          const subBadgeHtml = conversation.isSubagent ? '<span class="sub-badge">sub</span>' : '';
+          const subBadgeHtml = conversation.isSubagent
+            ? `<span class="sub-badge" title="${escapeHtml(dictionary.subagentTitle)}">sub</span>`
+            : '';
           const fallbackTitle = `${dictionary.untitled} (${conversation.id.slice(0, 8)})`;
           const displayTitle = conversation.title || fallbackTitle;
           return `
@@ -3084,7 +3147,9 @@ function renderConversationHistoryTableHtml(analyticsData) {
 
   const bodyRowsHtml = matchingConversations
     .map((conversation) => {
-      const subBadgeHtml = conversation.isSubagent ? '<span class="sub-badge">sub</span>' : '';
+      const subBadgeHtml = conversation.isSubagent
+        ? `<span class="sub-badge" title="${escapeHtml(dictionary.subagentTitle)}">sub</span>`
+        : '';
       const displayTitle =
         conversation.title || `${dictionary.untitled} (${conversation.id.slice(0, 8)})`;
       const displayWorkspace = conversation.workspace || dictionary.outsideProject;
@@ -3287,6 +3352,13 @@ function renderDashboard() {
     }
   }
 
+  const activeLocale = resolveActiveLocale();
+  const langBadgeText = activeLocale === 'ru' ? 'RU' : 'EN';
+  const langBtnTitle =
+    uiState.langPreference === 'auto'
+      ? dictionary.langTitleAuto(langBadgeText)
+      : dictionary.langTitleManual(langBadgeText);
+
   const brandIconMarkup = SIDEBAR_ICON_SVG.replace('<svg ', '<svg width="16" height="16" ');
   const refreshIconMarkup = uiState.isRefreshing
     ? REFRESH_ICON_SVG.replace('<svg ', '<svg class="spin" ')
@@ -3310,7 +3382,7 @@ function renderDashboard() {
             <button class="btn btn-icon" id="btn-refresh" title="${escapeHtml(dictionary.refresh)}" ${uiState.isRefreshing ? 'disabled' : ''}>
               ${refreshIconMarkup}
             </button>
-            <button class="btn" id="btn-lang">${uiState.lang === 'ru' ? 'RU' : 'EN'}</button>
+            <button class="btn" id="btn-lang" title="${escapeHtml(langBtnTitle)}">${langBadgeText}</button>
             <button class="btn btn-icon" id="btn-theme" title="${escapeHtml(dictionary.themeBtn)}">
               ${PALETTE_ICON_SVG}
             </button>
@@ -3414,9 +3486,11 @@ function bindTopbarEvents() {
 
   getShadowElementById('btn-lang')?.addEventListener('click', () => {
     uiState.isAccountMenuOpen = false;
-    uiState.lang = uiState.lang === 'ru' ? 'en' : 'ru';
-    persistCreativeSetting('lang', uiState.lang);
-    scheduleSavePreferences({ lang: uiState.lang });
+    const nextLang = resolveActiveLocale() === 'ru' ? 'en' : 'ru';
+    uiState.langPreference = nextLang;
+    persistCreativeSetting('lang', nextLang);
+    scheduleSavePreferences({ lang: nextLang });
+    pageHandle.update?.({ label: resolveSidebarLabel() });
     renderDashboard();
   });
 
@@ -3907,12 +3981,9 @@ function clearUiTimers() {
   }
 }
 
-const initialSidebarLabel =
-  String(initialSettings.sidebarLabel || DEFAULT_SIDEBAR_LABEL).trim() || DEFAULT_SIDEBAR_LABEL;
-
 const pageHandle = ctx.slots.registerSidebarPage({
   id: SIDEBAR_PAGE_ID,
-  label: initialSidebarLabel,
+  label: resolveSidebarLabel(),
   iconSvg: SIDEBAR_ICON_SVG,
   order: SIDEBAR_PAGE_ORDER,
   render(hostElement) {
@@ -4033,15 +4104,26 @@ if (typeof ctx.mods?.whenActive === 'function') {
   });
 }
 
+// Реактивная подписка на смену языка Antigravity без перезагрузки окна (автоочищается ядром).
+if (typeof ctx.i18n?.onChange === 'function') {
+  ctx.i18n.onChange(() => {
+    pageHandle.update?.({ label: resolveSidebarLabel() });
+    if (uiState.langPreference === 'auto') {
+      renderDashboard();
+    }
+  });
+}
+
 ctx.settings.onChange((nextSettings) => {
   let shouldRefetch = false;
 
-  if (nextSettings.lang === 'ru' || nextSettings.lang === 'en') {
-    uiState.lang = nextSettings.lang;
+  if (nextSettings.lang === 'auto' || nextSettings.lang === 'ru' || nextSettings.lang === 'en') {
+    uiState.langPreference = nextSettings.lang;
   }
-  if (typeof nextSettings.sidebarLabel === 'string' && nextSettings.sidebarLabel.trim()) {
-    pageHandle.update?.({ label: nextSettings.sidebarLabel.trim() });
+  if (typeof nextSettings.sidebarLabel === 'string') {
+    uiState.customSidebarLabel = nextSettings.sidebarLabel.trim();
   }
+  pageHandle.update?.({ label: resolveSidebarLabel() });
   if (nextSettings.defaultRange && nextSettings.defaultRange !== uiState.range) {
     uiState.range = nextSettings.defaultRange;
     shouldRefetch = true;

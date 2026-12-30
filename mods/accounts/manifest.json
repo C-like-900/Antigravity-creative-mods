@@ -1,8 +1,8 @@
 {
   "id": "accounts",
   "name": "Accounts",
-  "version": "2.1.0",
-  "description": "Автономный менеджер аккаунтов Antigravity: просмотр 5h и недельных квот Gemini/Claude, Google OAuth, переключение аккаунтов и подробные квоты по моделям (0 токенов контекста).",
+  "version": "2.2.0",
+  "description": "Автономный менеджер аккаунтов Antigravity: просмотр 5ч и недельных квот Gemini/Claude, Google OAuth, переключение аккаунтов и подробные квоты по моделям (0 токенов контекста).",
   "author": "Antigravity Creative",
   "icon": "icon.svg",
   "iconFit": "cover",
@@ -24,8 +24,10 @@
       "key": "lang",
       "type": "segmented",
       "label": "Язык интерфейса",
-      "default": "ru",
+      "description": "«Авто» следует за активным языком интерфейса Antigravity.",
+      "default": "auto",
       "options": [
+        { "value": "auto", "label": "Авто" },
         { "value": "ru", "label": "Русский" },
         { "value": "en", "label": "English" }
       ]
@@ -34,9 +36,9 @@
       "key": "sidebarLabel",
       "type": "text",
       "label": "Название в сайдбаре",
-      "description": "Текст кнопки в левом меню под Plugins.",
-      "default": "Accounts",
-      "placeholder": "Accounts"
+      "description": "Оставьте пустым для автоперевода («Аккаунты» / «Accounts»).",
+      "default": "",
+      "placeholder": "Авто (Аккаунты / Accounts)"
     },
     {
       "key": "defaultSort",
@@ -45,7 +47,7 @@
       "default": "current",
       "options": [
         { "value": "current", "label": "Текущий сначала" },
-        { "value": "gemini5h", "label": "Gemini 5h ↓" },
+        { "value": "gemini5h", "label": "Gemini 5ч ↓" },
         { "value": "geminiW", "label": "Gemini Неделя ↓" },
         { "value": "claudeW", "label": "Claude Неделя ↓" },
         { "value": "email", "label": "Email A–Z" }
@@ -120,5 +122,88 @@
       "description": "Запросить актуальные лимиты всех сохранённых аккаунтов прямо сейчас.",
       "buttonLabel": "Обновить все"
     }
-  ]
+  ],
+  "i18n": {
+    "en": {
+      "description": "Autonomous Antigravity account manager: view 5h and weekly Gemini/Claude quotas, Google OAuth sign-in, account switching, and per-model breakdowns (0 context tokens).",
+      "sections": {
+        "Основные": {
+          "label": "General",
+          "description": "Navigation and account dashboard behavior."
+        },
+        "Автоматизация и переключение": {
+          "label": "Automation & Switching"
+        },
+        "Google OAuth": {
+          "label": "Google OAuth",
+          "description": "Local Client ID and Client Secret for sign-in and token refresh (encrypted locally and never stored in mod source)."
+        },
+        "Оформление и действия": {
+          "label": "Appearance & Actions"
+        }
+      },
+      "settings": {
+        "lang": {
+          "label": "Interface language",
+          "description": "\"Auto\" follows the active Antigravity UI language.",
+          "options": {
+            "auto": "Auto",
+            "ru": "Русский",
+            "en": "English"
+          }
+        },
+        "sidebarLabel": {
+          "label": "Sidebar label",
+          "description": "Leave empty for automatic localization (\"Accounts\" / \"Аккаунты\").",
+          "placeholder": "Auto (Accounts)"
+        },
+        "defaultSort": {
+          "label": "Default sorting",
+          "options": {
+            "current": "Current first",
+            "gemini5h": "Gemini 5h ↓",
+            "geminiW": "Gemini Weekly ↓",
+            "claudeW": "Claude Weekly ↓",
+            "email": "Email A–Z"
+          }
+        },
+        "autoRefresh": {
+          "label": "Silent quota auto-refresh",
+          "description": "Automatically refresh quotas when opening the tab and while it stays open."
+        },
+        "autoRefreshSeconds": {
+          "label": "Auto-refresh interval",
+          "description": "How often to silently fetch updated quotas (10 to 300 sec).",
+          "unit": " sec"
+        },
+        "restartAfterSwitch": {
+          "label": "Auto-restart on account switch",
+          "description": "When enabled, switches the account and restarts Antigravity immediately without confirmation. When disabled, opens a restart confirmation dialog."
+        },
+        "configureOAuth": {
+          "label": "OAuth Client ID & Client Secret",
+          "description": "Check status, configure, or reset local Google OAuth credentials.",
+          "buttonLabel": "Configure OAuth"
+        },
+        "themePreset": {
+          "label": "Page theme",
+          "description": "\"Auto\" adapts live to the active Antigravity and Pixel Ember theme.",
+          "options": {
+            "auto": "Auto (Antigravity theme)",
+            "ember": "Ember",
+            "neutral": "Neutral Dark",
+            "light": "Light",
+            "ocean": "Ocean",
+            "emerald": "Emerald",
+            "amethyst": "Amethyst"
+          }
+        },
+        "refreshNow": {
+          "label": "Force refresh quotas",
+          "description": "Fetch the latest quota limits for all saved accounts right now.",
+          "buttonLabel": "Refresh all"
+        }
+      }
+    }
+  }
 }

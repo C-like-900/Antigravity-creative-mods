@@ -107,7 +107,7 @@ const SEMANTIC_RULES = [
   ]),
   compileWordBoundaryRule('💬', 8, [
     'greeting', 'hello', 'chat', 'comment', 'message', 'dialog',
-    'переписк', 'привет', 'диалог', 'комментар', 'сообщен',
+    'переписк', 'привет', 'диалог', 'разговор', 'комментар', 'сообщен',
   ]),
 
   // Ошибки / баги / отладка / тесты / безопасность
@@ -182,12 +182,12 @@ const SEMANTIC_RULES = [
     'плагин', 'расширен', 'мод(?![\\p{L}\\p{N}_]|ел)', 'интеграц', 'подключ', 'апи', 'шлюз', 'мост',
   ]),
   compileWordBoundaryRule('⚙️', 10, [
-    'c\\+\\+', 'cpp', 'rust', 'compiler', 'engine', 'core', 'system', 'kernel', 'runtime', 'worker', 'thread', 'process', 'binary', 'native', 'build', 'webpack', 'vite',
-    'компил', 'движок', 'ядр', 'рантайм', 'систем', 'сборк', 'натив', 'процесс',
+    'c\\+\\+', 'cpp', 'rust', 'compiler', 'engine', 'core', 'system', 'kernel', 'runtime', 'worker', 'thread', 'process', 'binary', 'native', 'build', 'webpack', 'vite', 'automation', 'workflow',
+    'компил', 'движок', 'ядр', 'рантайм', 'систем', 'сборк', 'натив', 'процесс', 'автоматизац',
   ]),
   compileWordBoundaryRule('🌐', 10, [
-    'web', 'http', 'browser', 'chrome', 'cdp', 'dom', 'html', 'site', 'landing', 'url', 'dns', 'proxy', 'cors', 'fetch', 'network',
-    'сайт', 'браузер', 'веб', 'сеть', 'интернет', 'страниц', 'домен', 'прокси',
+    'web', 'http', 'browser', 'chrome', 'cdp', 'dom', 'html', 'site', 'landing', 'url', 'dns', 'proxy', 'cors', 'fetch', 'network', 'i18n', 'l10n', 'localiz',
+    'сайт', 'браузер', 'веб', 'сеть', 'интернет', 'страниц', 'домен', 'прокси', 'локализац',
   ]),
   compileWordBoundaryRule('📱', 11, [
     'mobile', 'android', 'ios', 'iphone', 'ipad', 'swift', 'flutter', 'react\\s+native', 'apk',
@@ -273,8 +273,8 @@ const SEMANTIC_RULES = [
     'тренировк', 'спорт', 'зал', 'фитнес', 'здоров', 'диет', 'сон', 'врач',
   ]),
   compileWordBoundaryRule('🚗', 11, [
-    'car', 'auto', 'drive', 'route', 'map', 'traffic',
-    'машин', 'авто', 'двигател', 'дорог', 'маршрут', 'карт[аы]', 'такси',
+    'car(?![\\p{L}\\p{N}_])', 'cars(?![\\p{L}\\p{N}_])', 'automobile', 'auto(?![\\p{L}\\p{N}_])', 'drive', 'route', 'map(?![\\p{L}\\p{N}_])', 'traffic',
+    'машин', 'авто(?![\\p{L}\\p{N}_])', 'автомобил', 'двигател', 'дорог', 'маршрут', 'карт[аы]', 'такси',
   ]),
   compileWordBoundaryRule('🏠', 10, [
     'home', 'house', 'apartment', 'rent', 'furniture', 'room',

@@ -1,9 +1,9 @@
 {
   "id": "extra-send",
   "name": "Extra Send",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "author": "Antigravity Creative",
-  "description": "Круговое меню по удержанию кнопки отправки с двумя узлами: отложенная отправка через время (вверх-влево) и умная отправка при лимитах с настраиваемым порогом (вверх-вправо).",
+  "description": "Круговое меню по удержанию кнопки отправки с тремя узлами: отложенная отправка через время (вверх-влево), мультирассылка в несколько чатов с единым уровнем размышления (сверху) и умная отправка при лимитах (вверх-вправо), объединённая с нативной очередью Antigravity.",
   "icon": "icon.svg",
   "iconFit": "cover",
   "defaultEnabled": true,
@@ -19,7 +19,7 @@
     {
       "type": "section",
       "label": "Круговое меню отправки",
-      "description": "Как открывать радиальное меню с двумя узлами над кнопкой отправки."
+      "description": "Как открывать радиальное меню с тремя узлами над кнопкой отправки."
     },
     {
       "key": "holdDurationMs",
@@ -45,6 +45,13 @@
       "label": "Горячая клавиша меню",
       "description": "Комбинация клавиш для раскрытия радиального меню прямо из поля ввода.",
       "default": "Alt+Enter"
+    },
+    {
+      "key": "broadcastHotkey",
+      "type": "hotkey",
+      "label": "Горячая клавиша мультирассылки",
+      "description": "Опциональная комбинация для мгновенного открытия окна «Отправить в несколько чатов».",
+      "default": ""
     },
     {
       "key": "showHoldRing",
@@ -164,6 +171,13 @@
       "default": true
     },
     {
+      "key": "unifyNativeQueue",
+      "type": "toggle",
+      "label": "Объединять с нативной очередью Antigravity",
+      "description": "Сохраняет строгий порядок между нативной очередью Antigravity и Extra Send: новые сообщения в занятом чате встают в хвост Extra Send, а при пустой очереди Extra Send уходят в нативную очередь (если она включена в Antigravity) или сразу.",
+      "default": true
+    },
+    {
       "key": "queueGapSeconds",
       "type": "slider",
       "label": "Пауза между сообщениями очереди",
@@ -209,5 +223,125 @@
       "description": "Удалить все ожидающие и запланированные сообщения во всех чатах.",
       "buttonLabel": "Очистить всю очередь"
     }
-  ]
+  ],
+  "i18n": {
+    "en": {
+      "description": "Hold-to-open radial send menu with three actions: delayed timer send (up-left), multi-chat broadcast with uniform reasoning effort (top), and smart quota-reset send (up-right), unified with Antigravity’s native queue.",
+      "sections": {
+        "Круговое меню отправки": {
+          "label": "Radial send menu",
+          "description": "How to open the three-node radial menu above the send button."
+        },
+        "Отправка через время": {
+          "label": "Send later (timer)",
+          "description": "Settings for the upper-left node (delayed send after a timer or at a specific clock time)."
+        },
+        "Отправка при лимитах": {
+          "label": "Send on limits",
+          "description": "Settings for the upper-right node. Uses the current chat model and evaluates 5-hour and weekly limits with separate thresholds."
+        },
+        "Очередь и доставка": {
+          "label": "Queue & delivery",
+          "description": "Every scheduled message is strictly bound to its own conversation."
+        }
+      },
+      "settings": {
+        "holdDurationMs": {
+          "label": "Send button hold duration",
+          "description": "How many milliseconds to hold the send button before opening the radial menu instead of sending immediately.",
+          "unit": " ms"
+        },
+        "rightClickOpensMenu": {
+          "label": "Open on right-click",
+          "description": "Right-clicking the send button opens the radial menu immediately."
+        },
+        "menuHotkey": {
+          "label": "Menu hotkey",
+          "description": "Keyboard shortcut to open the radial menu directly from the composer."
+        },
+        "broadcastHotkey": {
+          "label": "Multi-chat broadcast hotkey",
+          "description": "Optional shortcut to open the \"Send to multiple chats\" window directly."
+        },
+        "showHoldRing": {
+          "label": "Hold progress ring",
+          "description": "Show a circular progress indicator around the send button while holding."
+        },
+        "defaultDelayMinutes": {
+          "label": "Default delay (min)",
+          "description": "Initial delay when opening the \"Send later\" popover."
+        },
+        "quickPresets": {
+          "label": "Quick time presets",
+          "description": "Comma-separated: s (seconds), m (minutes), h (hours), d (days). Example: 5m, 15m, 30m, 1h, 2h.",
+          "placeholder": "5m, 15m, 30m, 1h, 2h"
+        },
+        "missedSchedulePolicy": {
+          "label": "If scheduled time passed while closed",
+          "description": "What to do with a scheduled message after restart when its target time has already passed.",
+          "options": {
+            "send-recent": "Send if overdue < 10 min",
+            "always-send": "Send immediately on launch",
+            "mark-missed": "Mark as missed"
+          }
+        },
+        "quotaThreshold5hPct": {
+          "label": "5-hour limit threshold (5h, %)",
+          "description": "If remaining 5h quota is below this value, the message waits for a 5h reset. If at or above (and 7d is also above its threshold), it sends immediately."
+        },
+        "quotaThreshold7dPct": {
+          "label": "Weekly limit threshold (7d, %)",
+          "description": "Separate threshold for the weekly window (default 3% — keeps a small weekly buffer without blocking remaining weekly quota like 10–15%)."
+        },
+        "replaceDisabledSendOnNoQuota": {
+          "label": "Active ⚡ button when limits are exhausted",
+          "description": "Replaces the gray disabled send button with a bright ⚡ button when the current model has no quota — click or press Enter to queue immediately until limits reset."
+        },
+        "quotaPollNormalSeconds": {
+          "label": "Background quota check interval",
+          "description": "How often to quietly check limits with the server while the expected reset is still far away.",
+          "unit": " s"
+        },
+        "quotaPollNearSeconds": {
+          "label": "Near-reset check interval",
+          "description": "How often to check the server when less than 5 minutes remain until reset or the timer has elapsed.",
+          "unit": " s"
+        },
+        "waitForIdleBeforeNext": {
+          "label": "Wait for model response to finish",
+          "description": "Send the next queued message in the same chat only after the agent finishes its current turn."
+        },
+        "unifyNativeQueue": {
+          "label": "Unify with Antigravity native queue",
+          "description": "Preserves strict order across Antigravity’s native queue and Extra Send: new queued messages in a busy chat append behind Extra Send, while chats without an Extra Send queue use Antigravity’s native queue (when enabled) or send immediately."
+        },
+        "queueGapSeconds": {
+          "label": "Delay between queued messages",
+          "description": "Short pause between consecutive deliveries in the same chat.",
+          "unit": " s"
+        },
+        "autoSwitchChat": {
+          "label": "Auto-switch chat on delivery",
+          "description": "Automatically switch to the target chat when needed for UI delivery (messages are never moved to another chat)."
+        },
+        "preserveDraftOnSend": {
+          "label": "Preserve active draft",
+          "description": "Temporarily save and restore your current composer draft and attachments when an automated send triggers."
+        },
+        "soundOnSend": {
+          "label": "Soft chime on send",
+          "description": "Play a subtle sound when a scheduled message is automatically sent."
+        },
+        "desktopNotifyOnSend": {
+          "label": "Notification on send",
+          "description": "Show a system notification (if granted) and a brief toast after a scheduled message is sent."
+        },
+        "clearAllQueue": {
+          "label": "Clear queue",
+          "description": "Remove all pending and scheduled messages across all conversations.",
+          "buttonLabel": "Clear entire queue"
+        }
+      }
+    }
+  }
 }

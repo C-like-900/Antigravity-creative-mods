@@ -47,10 +47,14 @@ const WHEEL_CYCLE_COOLDOWN_MS = 140;
 const PRESS_DRAG_HOLD_CANCEL_MS = 260;
 const PRESS_DRAG_THRESHOLD_PX = 10;
 
-const EFFORT_INFO_TOOLTIP =
-  'Controls how much reasoning the model uses before replying. Only levels supported by the current model are shown.';
-const PLANNER_INFO_TOOLTIP =
-  'Selects the planning model used by Orchestrator.';
+const EFFORT_INFO_TOOLTIP = {
+  ru: 'Определяет глубину рассуждений модели перед ответом. Показываются только уровни, поддерживаемые текущей моделью.',
+  en: 'Controls how much reasoning the model uses before replying. Only levels supported by the current model are shown.',
+};
+const PLANNER_INFO_TOOLTIP = {
+  ru: 'Выбирает модель-планировщик, которую использует Orchestrator.',
+  en: 'Selects the planning model used by Orchestrator.',
+};
 
 // Точные SVG Material Symbols из живого интерфейса Antigravity.
 const ICON_CHEVRON_DOWN =
@@ -115,21 +119,128 @@ function createSeparatorCore() {
     ultra: 'Ultra',
   };
 
+  const EFFORT_LABEL_BY_KEY_RU = {
+    off: 'Выкл',
+    none: 'Нет',
+    minimal: 'Минимальный',
+    low: 'Низкий',
+    medium: 'Средний',
+    high: 'Высокий',
+    xhigh: 'Сверхвысокий',
+    extra_high: 'Сверхвысокий',
+    'extra-high': 'Сверхвысокий',
+    max: 'Максимальный',
+    ultra: 'Ультра',
+  };
+
+  const EFFORT_KEY_ALIASES = {
+    'extra high': 'xhigh',
+    extra_high: 'xhigh',
+    'extra-high': 'xhigh',
+    'x-high': 'xhigh',
+    сверхвысокий: 'xhigh',
+    'экстра высокий': 'xhigh',
+    'экстра-высокий': 'xhigh',
+    'очень высокий': 'xhigh',
+    высокий: 'high',
+    med: 'medium',
+    средний: 'medium',
+    низкий: 'low',
+    минимальный: 'minimal',
+    максимальный: 'max',
+    макс: 'max',
+    maximum: 'max',
+    ультра: 'ultra',
+    выкл: 'off',
+    выключено: 'off',
+    нет: 'none',
+  };
+
+  // Порядок строго от длинных/составных уровней к базовым (Сверхвысокий до Высокий, Extra High до High).
+  // Используем Unicode-границы вместо ASCII \b, который не работает для кириллицы в JS RegExp.
+  const EFFORT_MATCHERS_ORDERED = [
+    {
+      key: 'xhigh',
+      re: /(?:^|[^\p{L}\p{N}])(?:extra[\s-]*high|x-?high|сверхвысокий|экстра[\s-]*высокий|очень\s+высокий)(?=$|[^\p{L}\p{N}])/iu,
+    },
+    {
+      key: 'max',
+      re: /(?:^|[^\p{L}\p{N}])(?:maximum|max|максимальный|макс)(?=$|[^\p{L}\p{N}])/iu,
+    },
+    {
+      key: 'ultra',
+      re: /(?:^|[^\p{L}\p{N}])(?:ultra|ультра)(?=$|[^\p{L}\p{N}])/iu,
+    },
+    {
+      key: 'minimal',
+      re: /(?:^|[^\p{L}\p{N}])(?:minimal|минимальный)(?=$|[^\p{L}\p{N}])/iu,
+    },
+    {
+      key: 'high',
+      re: /(?:^|[^\p{L}\p{N}])(?:high|высокий)(?=$|[^\p{L}\p{N}])/iu,
+    },
+    {
+      key: 'medium',
+      re: /(?:^|[^\p{L}\p{N}])(?:medium|med|средний)(?=$|[^\p{L}\p{N}])/iu,
+    },
+    {
+      key: 'low',
+      re: /(?:^|[^\p{L}\p{N}])(?:low|низкий)(?=$|[^\p{L}\p{N}])/iu,
+    },
+    {
+      key: 'off',
+      re: /(?:^|[^\p{L}\p{N}])(?:off|выключено|выкл)(?=$|[^\p{L}\p{N}])/iu,
+    },
+    {
+      key: 'none',
+      re: /(?:^|[^\p{L}\p{N}])(?:none|нет)(?=$|[^\p{L}\p{N}])/iu,
+    },
+  ];
+
   const TRAILING_EFFORT_PAREN_RE =
-    /\s*\((?:extra[\s-]*high|x-?high|high|medium|med|low|minimal|none|off|max|ultra)\)\s*$/i;
-  const ORCHESTRATOR_LABEL_RE = /^orchestrator\b/i;
+    /\s*\((?:extra[\s-]*high|x-?high|сверхвысокий|экстра[\s-]*высокий|очень\s+высокий|maximum|max|максимальный|макс|ultra|ультра|minimal|минимальный|high|высокий|medium|med|средний|low|низкий|off|выключено|выкл|none|нет)\)\s*$/iu;
+  const ORCHESTRATOR_LABEL_RE = /^(?:orchestrator|оркестратор)(?=$|[^\p{L}\p{N}])/iu;
   const ORCHESTRATOR_ID_RE = /orchestrator/i;
-  const DEFAULT_PLANNER_RE = /^default\b/i;
+  const DEFAULT_PLANNER_RE = /^(?:default|по\s+умолчанию|стандартн(?:ый|ая|ое|ые)?)(?=$|[^\p{L}\p{N}])/iu;
+
+  /**
+   * Разлепляет склеенный textContent из соседних <span> без пробела
+   * (например "Gemini NeonСверхвысокий" -> "Gemini Neon Сверхвысокий",
+   * "Gemini NeonExtra High" -> "Gemini Neon Extra High").
+   */
+  function normalizeConcatenatedText(rawText) {
+    return String(rawText || '')
+      .replace(/([A-Za-z0-9])([\p{Script=Cyrillic}])/gu, '$1 $2')
+      .replace(/([\p{Script=Cyrillic}])([A-Za-z0-9])/gu, '$1 $2')
+      .replace(/([a-z])([A-Z])/g, '$1 $2')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
 
   function normalizeEffortKey(rawKey) {
-    const cleaned = String(rawKey || '').trim().toLowerCase();
-    if (cleaned === 'extra high' || cleaned === 'extra_high' || cleaned === 'extra-high') {
-      return 'xhigh';
-    }
-    if (cleaned === 'med') {
-      return 'medium';
+    const cleaned = normalizeConcatenatedText(rawKey).toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(EFFORT_KEY_ALIASES, cleaned)) {
+      return EFFORT_KEY_ALIASES[cleaned];
     }
     return cleaned;
+  }
+
+  /**
+   * Извлекает канонический ключ уровня размышления из произвольной RU/EN-строки
+   * (включая склеенные DOM-подписи вроде "Gemini NeonСверхвысокий").
+   */
+  function extractEffortKeyFromText(rawText) {
+    const normalized = normalizeConcatenatedText(rawText);
+    if (!normalized) {
+      return '';
+    }
+    for (let i = 0; i < EFFORT_MATCHERS_ORDERED.length; i += 1) {
+      const matcher = EFFORT_MATCHERS_ORDERED[i];
+      if (matcher.re.test(normalized)) {
+        return matcher.key;
+      }
+    }
+    return '';
   }
 
   function getEffortRank(rawKey) {
@@ -140,10 +251,11 @@ function createSeparatorCore() {
     return 50;
   }
 
-  function formatEffortLabel(rawKey) {
+  function formatEffortLabel(rawKey, locale = 'en') {
     const key = normalizeEffortKey(rawKey);
-    if (Object.prototype.hasOwnProperty.call(EFFORT_LABEL_BY_KEY, key)) {
-      return EFFORT_LABEL_BY_KEY[key];
+    const table = locale === 'ru' ? EFFORT_LABEL_BY_KEY_RU : EFFORT_LABEL_BY_KEY;
+    if (Object.prototype.hasOwnProperty.call(table, key)) {
+      return table[key];
     }
     const raw = String(rawKey || '').trim();
     if (!raw) {
@@ -151,7 +263,36 @@ function createSeparatorCore() {
     }
     return raw
       .replace(/[-_]+/g, ' ')
-      .replace(/\b\w/g, (ch) => ch.toUpperCase());
+      .replace(/(^|\s)(\p{L})/gu, (_, prefix, ch) => `${prefix}${ch.toUpperCase()}`);
+  }
+
+  function localizeTagTitle(rawTagTitle, locale = 'en') {
+    const text = String(rawTagTitle || '').trim();
+    if (!text) {
+      return '';
+    }
+    if (locale === 'ru') {
+      const lower = text.toLowerCase();
+      if (lower === 'new') return 'Новинка';
+      if (lower === 'beta') return 'Бета';
+      if (lower === 'preview') return 'Превью';
+    }
+    return text;
+  }
+
+  function localizeGroupName(rawGroupName, locale = 'en') {
+    const text = String(rawGroupName || '').trim();
+    if (!text) {
+      return '';
+    }
+    if (locale === 'ru') {
+      const lower = text.toLowerCase();
+      if (lower === 'recommended') return 'Рекомендуемые';
+      if (lower === 'custom') return 'Пользовательские';
+      if (lower === 'other') return 'Другие';
+      if (lower === 'models') return 'Модели';
+    }
+    return text;
   }
 
   function stripEffortFromModelLabel(rawLabel) {
@@ -204,7 +345,7 @@ function createSeparatorCore() {
    * Извлекает отсортированный список уровней размышления (Low -> Medium -> High -> Extra High)
    * для конкретного семейства моделей из `effortIndex` или `orchestratorPlannerIndex`.
    */
-  function resolveEffortEntriesForFamily(effortIndex, familyKey) {
+  function resolveEffortEntriesForFamily(effortIndex, familyKey, locale = 'en') {
     if (!effortIndex || !familyKey) {
       return [];
     }
@@ -230,7 +371,7 @@ function createSeparatorCore() {
       entries.push({
         key,
         rawKey: String(rawEffortKey),
-        label: formatEffortLabel(key),
+        label: formatEffortLabel(key, locale),
         rank: getEffortRank(key),
         option,
         disabled: Boolean(option.disabled),
@@ -250,7 +391,7 @@ function createSeparatorCore() {
   /**
    * Находит семейство модели и текущий ключ уровня мышления в индексе усилий.
    */
-  function findModelFamilyInEffortIndex(targetModel, effortIndex) {
+  function findModelFamilyInEffortIndex(targetModel, effortIndex, locale = 'en') {
     if (!targetModel || !effortIndex) {
       return null;
     }
@@ -260,7 +401,7 @@ function createSeparatorCore() {
           return {
             familyKey: String(familyKey),
             effortKey: normalizeEffortKey(rawEffortKey),
-            entries: resolveEffortEntriesForFamily(effortIndex, familyKey),
+            entries: resolveEffortEntriesForFamily(effortIndex, familyKey, locale),
           };
         }
       }
@@ -279,7 +420,7 @@ function createSeparatorCore() {
   /**
    * Строит дедуплицированный список семейств моделей для раздельного меню выбора модели.
    */
-  function buildModelFamiliesList(modelCtx) {
+  function buildModelFamiliesList(modelCtx, locale = 'en') {
     const rawGroups = Array.isArray(modelCtx?.groups) ? modelCtx.groups : [];
     const effortIndex = modelCtx?.effortIndex || null;
     const selectedModel = modelCtx?.selectedModel || null;
@@ -428,7 +569,7 @@ function createSeparatorCore() {
         customItems.push({
           id: key,
           familyKey: '',
-          displayName: String(customOpt.label || 'Custom model'),
+          displayName: String(customOpt.label || (locale === 'ru' ? 'Пользовательская модель' : 'Custom model')),
           isOrchestrator: false,
           isSelected: isSameModelOption(customOpt, selectedModel),
           defaultOption: customOpt,
@@ -532,26 +673,48 @@ function createSeparatorCore() {
 
   /**
    * Находит конкретную модель планировщика по тексту суффикса нативной кнопки
-   * (например «Gemini Neon Extra High»), когда `orchestratorPick.model === 0` и
+   * (например «Gemini Neon Extra High», «Gemini Neon Сверхвысокий» или склеенный
+   * «Gemini NeonСверхвысокий»), когда `orchestratorPick.model === 0` и
    * Antigravity подставляет глобально настроенный планировщик.
    */
   function matchPlannerFromDomSuffix(planners, plannerIndex, rawDomSuffix) {
-    const cleanSuffix = String(rawDomSuffix || '').trim().toLowerCase();
+    const cleanSuffix = normalizeConcatenatedText(rawDomSuffix).toLowerCase();
     if (!cleanSuffix || !Array.isArray(planners) || planners.length === 0) {
       return null;
     }
 
     for (let i = 0; i < planners.length; i += 1) {
       const planner = planners[i];
+      const normalizedPlannerLabel = normalizeConcatenatedText(planner.label).toLowerCase();
       const match = findModelFamilyInEffortIndex(planner, plannerIndex);
       if (match) {
-        const base = stripEffortFromModelLabel(planner.label).toLowerCase();
-        const effLabel = formatEffortLabel(match.effortKey).toLowerCase();
-        const combined = effLabel ? `${base} ${effLabel}` : base;
-        if (cleanSuffix === combined || cleanSuffix === String(planner.label || '').toLowerCase()) {
+        const base = normalizeConcatenatedText(stripEffortFromModelLabel(planner.label)).toLowerCase();
+        const effEn = formatEffortLabel(match.effortKey, 'en').toLowerCase();
+        const effRu = formatEffortLabel(match.effortKey, 'ru').toLowerCase();
+        const combinedEn = effEn ? `${base} ${effEn}` : base;
+        const combinedRu = effRu ? `${base} ${effRu}` : base;
+        if (
+          cleanSuffix === combinedEn ||
+          cleanSuffix === combinedRu ||
+          cleanSuffix === normalizedPlannerLabel
+        ) {
           return planner;
         }
-      } else if (cleanSuffix === String(planner.label || '').toLowerCase()) {
+      } else if (cleanSuffix === normalizedPlannerLabel) {
+        return planner;
+      }
+    }
+
+    // Запасной семантический матч по базе модели + извлечённому RU/EN уровню рассуждений.
+    const suffixEffortKey = extractEffortKeyFromText(cleanSuffix);
+    for (let i = 0; i < planners.length; i += 1) {
+      const planner = planners[i];
+      const match = findModelFamilyInEffortIndex(planner, plannerIndex);
+      if (!match) {
+        continue;
+      }
+      const base = normalizeConcatenatedText(stripEffortFromModelLabel(planner.label)).toLowerCase();
+      if (base && cleanSuffix.includes(base) && suffixEffortKey && suffixEffortKey === match.effortKey) {
         return planner;
       }
     }
@@ -563,12 +726,13 @@ function createSeparatorCore() {
    * 1) Планировщик (Default / Gemini Neon / Gemini Carbon / Claude Opus 5.5)
    * 2) Уровень размышления планировщика (Low / Medium / High / Extra High — если выбран не Default).
    */
-  function buildOrchestratorState(modelCtx, domSuffixText = '') {
+  function buildOrchestratorState(modelCtx, domSuffixText = '', locale = 'en') {
     const planners = Array.isArray(modelCtx?.orchestratorPlanners) ? modelCtx.orchestratorPlanners : [];
     const plannerIndex = modelCtx?.orchestratorPlannerIndex || null;
     const defaultPlanner = modelCtx?.orchestratorDefaultPlanner || null;
     const pickedRaw = modelCtx?.orchestratorPick?.model;
-    const cleanDomSuffix = String(domSuffixText || '').trim();
+    const cleanDomSuffix = normalizeConcatenatedText(domSuffixText);
+    const defaultFallbackLabel = locale === 'ru' ? 'По умолчанию (Gemini Pro)' : 'Default (Gemini Pro)';
 
     const isExplicitDefault = pickedRaw === 'default';
     const isDomDefault = DEFAULT_PLANNER_RE.test(cleanDomSuffix);
@@ -596,7 +760,7 @@ function createSeparatorCore() {
 
     const supportsDefault = isExplicitDefault || isDomDefault;
     const activeMatch = !isDefault && activePlanner
-      ? findModelFamilyInEffortIndex(activePlanner, plannerIndex)
+      ? findModelFamilyInEffortIndex(activePlanner, plannerIndex, locale)
       : null;
 
     const plannerFamilies = [];
@@ -608,7 +772,7 @@ function createSeparatorCore() {
       if (!planner || typeof planner !== 'object') {
         continue;
       }
-      const match = findModelFamilyInEffortIndex(planner, plannerIndex);
+      const match = findModelFamilyInEffortIndex(planner, plannerIndex, locale);
       if (match) {
         if (seenFamilies.has(match.familyKey)) {
           continue;
@@ -665,10 +829,10 @@ function createSeparatorCore() {
     }
 
     const plannerButtonLabel = isDefault
-      ? (cleanDomSuffix && isDomDefault ? cleanDomSuffix : 'Default (Gemini Pro)')
+      ? (cleanDomSuffix && isDomDefault ? cleanDomSuffix : defaultFallbackLabel)
       : (activeMatch
           ? (stripEffortFromModelLabel(activePlanner.label) || String(activePlanner.label || ''))
-          : String(activePlanner?.label || 'Default (Gemini Pro)'));
+          : String(activePlanner?.label || defaultFallbackLabel));
 
     const plannerButtonIcon = !isDefault && activePlanner
       ? (activePlanner.iconDetails?.uri || activePlanner.iconDetails?.darkUri ? activePlanner.iconDetails : null)
@@ -679,6 +843,7 @@ function createSeparatorCore() {
     return {
       isDefault,
       supportsDefault,
+      defaultOptionLabel: cleanDomSuffix && isDomDefault ? cleanDomSuffix : defaultFallbackLabel,
       activePlanner,
       plannerFamilyKey: activeMatch?.familyKey || '',
       plannerButtonLabel,
@@ -687,7 +852,7 @@ function createSeparatorCore() {
       hasAnyPlannerIcon,
       hasPlannerEffort,
       activeEffortKey: hasPlannerEffort ? activeMatch.effortKey : '',
-      effortButtonLabel: hasPlannerEffort ? formatEffortLabel(activeMatch.effortKey) : '',
+      effortButtonLabel: hasPlannerEffort ? formatEffortLabel(activeMatch.effortKey, locale) : '',
       effortEntries: hasPlannerEffort ? activeMatch.entries : [],
     };
   }
@@ -695,13 +860,14 @@ function createSeparatorCore() {
   /**
    * Вычисляет полное состояние UI всех раздельных кнопок (модель + подменю) для конкретного композера.
    */
-  function resolveActiveViewState(modelCtx, isTriggerLocked = false, domSuffixText = '') {
+  function resolveActiveViewState(modelCtx, isTriggerLocked = false, domSuffixText = '', locale = 'en') {
     const emptyPlanner = {
       visible: false,
       label: '',
       iconDetails: null,
       isDefault: false,
       supportsDefault: false,
+      defaultOptionLabel: locale === 'ru' ? 'По умолчанию (Gemini Pro)' : 'Default (Gemini Pro)',
       familyKey: '',
       families: [],
       hasAnyIcon: false,
@@ -744,7 +910,7 @@ function createSeparatorCore() {
     const isOrchestrator = !isSpecialMode && orchestratorPlanners.length > 0 && isOrchestratorModel(selectedModel);
 
     if (isOrchestrator) {
-      const orch = buildOrchestratorState(modelCtx, domSuffixText);
+      const orch = buildOrchestratorState(modelCtx, domSuffixText, locale);
       return {
         ready: true,
         isLocked: Boolean(isTriggerLocked),
@@ -764,6 +930,7 @@ function createSeparatorCore() {
           iconDetails: orch.plannerButtonIcon,
           isDefault: orch.isDefault,
           supportsDefault: orch.supportsDefault,
+          defaultOptionLabel: orch.defaultOptionLabel,
           familyKey: orch.plannerFamilyKey,
           families: orch.plannerFamilies,
           hasAnyIcon: orch.hasAnyPlannerIcon,
@@ -798,7 +965,7 @@ function createSeparatorCore() {
       };
     }
 
-    const familyMatch = findModelFamilyInEffortIndex(selectedModel, modelCtx.effortIndex);
+    const familyMatch = findModelFamilyInEffortIndex(selectedModel, modelCtx.effortIndex, locale);
     if (!familyMatch || familyMatch.entries.length < 2) {
       return {
         ready: true,
@@ -818,7 +985,7 @@ function createSeparatorCore() {
       };
     }
 
-    const effortLabel = formatEffortLabel(familyMatch.effortKey);
+    const effortLabel = formatEffortLabel(familyMatch.effortKey, locale);
     return {
       ready: true,
       isLocked: Boolean(isTriggerLocked),
@@ -842,6 +1009,37 @@ function createSeparatorCore() {
         targetKind: 'model',
       },
     };
+  }
+
+  /**
+   * Сверяет живой React-контекст с RU/EN DOM-подписью кнопки (`data-model-label` или склеенный textContent),
+   * чтобы отфильтровать устаревший alternate-буфер React. Проверяет извлечённый ключ уровня семантически
+   * (Сверхвысокий -> xhigh никогда не пересекается с Высокий -> high).
+   */
+  function matchesTriggerDomLabel(modelCtx, domLabel, domSuffix = '') {
+    const cleanDom = normalizeConcatenatedText(domLabel).toLowerCase();
+    if (!cleanDom || !modelCtx?.selectedModel) {
+      return false;
+    }
+    const state = resolveActiveViewState(modelCtx, false, domSuffix, 'en');
+    const baseName = normalizeConcatenatedText(state.modelDisplayName).toLowerCase();
+    if (!baseName) {
+      return false;
+    }
+    const baseMatches =
+      cleanDom.includes(baseName) ||
+      (state.isOrchestrator && ORCHESTRATOR_LABEL_RE.test(cleanDom));
+    if (!baseMatches) {
+      return false;
+    }
+    if (!state.isOrchestrator && state.effortControl.visible && state.effortControl.activeEffortKey) {
+      const domEffortKey = extractEffortKeyFromText(cleanDom) || extractEffortKeyFromText(domSuffix);
+      if (domEffortKey) {
+        return domEffortKey === state.effortControl.activeEffortKey;
+      }
+      return false;
+    }
+    return true;
   }
 
   /**
@@ -1115,9 +1313,13 @@ function createSeparatorCore() {
   }
 
   return {
+    normalizeConcatenatedText,
     normalizeEffortKey,
+    extractEffortKeyFromText,
     getEffortRank,
     formatEffortLabel,
+    localizeTagTitle,
+    localizeGroupName,
     stripEffortFromModelLabel,
     isOrchestratorModel,
     resolveEffortEntriesForFamily,
@@ -1126,6 +1328,7 @@ function createSeparatorCore() {
     resolveTargetVariantOnModelSwitch,
     buildOrchestratorState,
     resolveActiveViewState,
+    matchesTriggerDomLabel,
     orderEffortEntriesForMenu,
     resolveCycledEffort,
     matchesHotkey,
@@ -1143,6 +1346,32 @@ function createSeparatorCore() {
 const core = createSeparatorCore();
 const escapeHtml = ctx.dom.escapeHtml;
 
+function getActiveLocale() {
+  return ctx.i18n?.getLocale?.() === 'ru' ? 'ru' : 'en';
+}
+
+function t(ruOrMap, enOrParams, maybeParams) {
+  if (typeof ctx.i18n?.t === 'function') {
+    if (ruOrMap && typeof ruOrMap === 'object') {
+      return ctx.i18n.t(ruOrMap, enOrParams);
+    }
+    return ctx.i18n.t({ ru: ruOrMap, en: enOrParams }, maybeParams);
+  }
+  const locale = getActiveLocale();
+  const template =
+    ruOrMap && typeof ruOrMap === 'object'
+      ? (ruOrMap[locale] ?? ruOrMap.en ?? ruOrMap.ru ?? '')
+      : (locale === 'ru' ? ruOrMap : enOrParams);
+  const params = ruOrMap && typeof ruOrMap === 'object' ? enOrParams : maybeParams;
+  if (!params || typeof params !== 'object') {
+    return String(template || '');
+  }
+  return String(template || '').replace(/\{(\w+)\}/g, (_, key) =>
+    params[key] !== undefined ? String(params[key]) : `{${key}}`
+  );
+}
+
+let currentLocale = getActiveLocale();
 let settings = ctx.settings.all();
 let isDisposed = false;
 let syncRafId = 0;
@@ -1234,26 +1463,38 @@ function readNativeTriggerSuffix(triggerEl) {
   return '';
 }
 
-function matchesTriggerDomLabel(modelCtx, domLabel, domSuffix) {
-  const cleanDom = String(domLabel || '').trim().toLowerCase();
-  if (!cleanDom || !modelCtx?.selectedModel) {
-    return false;
+function readTriggerDomLabel(triggerEl) {
+  if (!triggerEl || !triggerEl.isConnected) {
+    return '';
   }
-  const state = core.resolveActiveViewState(modelCtx, false, domSuffix);
-  const baseName = String(state.modelDisplayName || '').trim().toLowerCase();
-  if (!baseName || !cleanDom.includes(baseName)) {
-    return false;
+  const attrLabel = String(triggerEl.getAttribute('data-model-label') || '').trim();
+  if (attrLabel) {
+    return core.normalizeConcatenatedText(attrLabel);
   }
-  if (!state.isOrchestrator && state.effortControl.visible && state.effortControl.label) {
-    return cleanDom.includes(state.effortControl.label.toLowerCase());
+  try {
+    const walker = document.createTreeWalker(triggerEl, NodeFilter.SHOW_TEXT);
+    const chunks = [];
+    let node = walker.nextNode();
+    while (node) {
+      const part = String(node.nodeValue || '').trim();
+      if (part) {
+        chunks.push(part);
+      }
+      node = walker.nextNode();
+    }
+    if (chunks.length > 0) {
+      return core.normalizeConcatenatedText(chunks.join(' '));
+    }
+  } catch {
+    // Fallback к textContent.
   }
-  return true;
+  return core.normalizeConcatenatedText(triggerEl.textContent || '');
 }
 
 /**
  * Извлекает живой React-контекст селектора моделей прямо из дерева Fiber конкретной кнопки.
- * Учитывает двойную буферизацию React (`current` / `alternate`), сверяясь с DOM-атрибутом
- * `data-model-label`, чтобы никогда не вернуть устаревший контекст.
+ * Учитывает двойную буферизацию React (`current` / `alternate`), сверяясь с RU/EN DOM-подписью
+ * кнопки, чтобы никогда не вернуть устаревший контекст.
  */
 function readModelContextFromTrigger(triggerEl) {
   if (!triggerEl || !triggerEl.isConnected) {
@@ -1262,7 +1503,7 @@ function readModelContextFromTrigger(triggerEl) {
   try {
     const reactFiberKey = Object.keys(triggerEl).find((key) => key.startsWith('__reactFiber'));
     let fiber = reactFiberKey ? triggerEl[reactFiberKey] : null;
-    const domLabel = triggerEl.getAttribute('data-model-label') || '';
+    const domLabel = readTriggerDomLabel(triggerEl);
     const domSuffix = readNativeTriggerSuffix(triggerEl);
 
     for (let depth = 0; depth < FIBER_WALK_MAX_DEPTH && fiber; depth += 1) {
@@ -1279,8 +1520,8 @@ function readModelContextFromTrigger(triggerEl) {
           altValue !== value &&
           altValue.effortIndex &&
           typeof altValue.setSelectedModel === 'function' &&
-          !matchesTriggerDomLabel(value, domLabel, domSuffix) &&
-          matchesTriggerDomLabel(altValue, domLabel, domSuffix)
+          !core.matchesTriggerDomLabel(value, domLabel, domSuffix) &&
+          core.matchesTriggerDomLabel(altValue, domLabel, domSuffix)
         ) {
           return altValue;
         }
@@ -1789,7 +2030,7 @@ function openEffortPopup(triggerEl, effortBtnEl) {
 
   const modelCtx = readModelContextFromTrigger(triggerEl);
   const domSuffix = readNativeTriggerSuffix(triggerEl);
-  const state = core.resolveActiveViewState(modelCtx, isTriggerLocked(triggerEl), domSuffix);
+  const state = core.resolveActiveViewState(modelCtx, isTriggerLocked(triggerEl), domSuffix, currentLocale);
   const eff = state.effortControl;
   if (!state.ready || state.isLocked || !eff.visible) {
     return;
@@ -1814,12 +2055,12 @@ function openEffortPopup(triggerEl, effortBtnEl) {
 
       const title = document.createElement('span');
       title.className = 'ag-cr-sep-popup-title';
-      title.textContent = 'Thinking effort';
+      title.textContent = t('Уровень рассуждений', 'Thinking effort');
 
       const info = document.createElement('span');
       info.className = 'ag-cr-sep-info-icon';
       info.innerHTML = ICON_INFO_14;
-      info.addEventListener('mouseenter', () => showTooltip(info, EFFORT_INFO_TOOLTIP, '', 140));
+      info.addEventListener('mouseenter', () => showTooltip(info, t(EFFORT_INFO_TOOLTIP), '', 140));
       info.addEventListener('mouseleave', hideTooltip);
 
       head.append(title, info);
@@ -1903,7 +2144,7 @@ function openPlannerPopup(triggerEl, plannerBtnEl) {
 
   const modelCtx = readModelContextFromTrigger(triggerEl);
   const domSuffix = readNativeTriggerSuffix(triggerEl);
-  const state = core.resolveActiveViewState(modelCtx, isTriggerLocked(triggerEl), domSuffix);
+  const state = core.resolveActiveViewState(modelCtx, isTriggerLocked(triggerEl), domSuffix, currentLocale);
   const planner = state.plannerControl;
   if (!state.ready || state.isLocked || !planner.visible) {
     return;
@@ -1930,12 +2171,12 @@ function openPlannerPopup(triggerEl, plannerBtnEl) {
 
       const title = document.createElement('span');
       title.className = 'ag-cr-sep-popup-title';
-      title.textContent = 'Planner';
+      title.textContent = t('Планировщик', 'Planner');
 
       const info = document.createElement('span');
       info.className = 'ag-cr-sep-info-icon';
       info.innerHTML = ICON_INFO_14;
-      info.addEventListener('mouseenter', () => showTooltip(info, PLANNER_INFO_TOOLTIP, '', 140));
+      info.addEventListener('mouseenter', () => showTooltip(info, t(PLANNER_INFO_TOOLTIP), '', 140));
       info.addEventListener('mouseleave', hideTooltip);
 
       head.append(title, info);
@@ -1958,7 +2199,7 @@ function openPlannerPopup(triggerEl, plannerBtnEl) {
         }
         const labelSpan = document.createElement('span');
         labelSpan.className = 'ag-cr-sep-item-name';
-        labelSpan.textContent = 'Default (Gemini Pro)';
+        labelSpan.textContent = planner.defaultOptionLabel || t('По умолчанию (Gemini Pro)', 'Default (Gemini Pro)');
         leftWrap.appendChild(labelSpan);
         defaultBtn.appendChild(leftWrap);
 
@@ -2029,7 +2270,7 @@ function openPlannerPopup(triggerEl, plannerBtnEl) {
           const exhaustedIcon = document.createElement('span');
           exhaustedIcon.className = 'ag-cr-sep-quota-exhausted';
           exhaustedIcon.innerHTML = ICON_SPEED_14;
-          exhaustedIcon.addEventListener('mouseenter', () => showTooltip(exhaustedIcon, 'Quota reached', '', 120));
+          exhaustedIcon.addEventListener('mouseenter', () => showTooltip(exhaustedIcon, t('Лимит исчерпан', 'Quota reached'), '', 120));
           exhaustedIcon.addEventListener('mouseleave', hideTooltip);
           rightWrap.appendChild(exhaustedIcon);
         }
@@ -2091,7 +2332,7 @@ function openModelPopup(triggerEl) {
 
   const modelCtx = readModelContextFromTrigger(triggerEl);
   const domSuffix = readNativeTriggerSuffix(triggerEl);
-  const state = core.resolveActiveViewState(modelCtx, isTriggerLocked(triggerEl), domSuffix);
+  const state = core.resolveActiveViewState(modelCtx, isTriggerLocked(triggerEl), domSuffix, currentLocale);
   if (!state.ready || state.isLocked) {
     return;
   }
@@ -2104,7 +2345,7 @@ function openModelPopup(triggerEl) {
     return;
   }
 
-  const { groups, hasAnyIcon } = core.buildModelFamiliesList(modelCtx);
+  const { groups, hasAnyIcon } = core.buildModelFamiliesList(modelCtx, currentLocale);
   const showIconColumn = hasAnyIcon || Boolean(modelCtx.hasModelIcons);
   const showGroupHeaders = groups.length > 1;
   const switchPolicy = settings.effortSwitchPolicy || 'preserve';
@@ -2116,22 +2357,23 @@ function openModelPopup(triggerEl) {
     anchorBtn: triggerEl,
     extraClass: 'is-model-menu',
     buildContent(popupEl, interactiveItems) {
-      // Шапка: «Model» + кнопка обновления «↻»
+      // Шапка: «Модель» / «Model» + кнопка обновления «↻»
       const head = document.createElement('div');
       head.className = 'ag-cr-sep-popup-head';
 
       const title = document.createElement('span');
       title.className = 'ag-cr-sep-popup-title';
-      title.textContent = 'Model';
+      title.textContent = t('Модель', 'Model');
       head.appendChild(title);
 
       if (!modelCtx.hideHeaderRefresh && typeof modelCtx.refreshModels === 'function') {
+        const refreshLabel = t('Обновить модели', 'Refresh models');
         const refreshBtn = document.createElement('button');
         refreshBtn.type = 'button';
         refreshBtn.className = 'ag-cr-sep-head-btn';
-        refreshBtn.setAttribute('aria-label', 'Refresh models');
+        refreshBtn.setAttribute('aria-label', refreshLabel);
         refreshBtn.innerHTML = ICON_REFRESH;
-        refreshBtn.addEventListener('mouseenter', () => showTooltip(refreshBtn, 'Refresh models', '', 160));
+        refreshBtn.addEventListener('mouseenter', () => showTooltip(refreshBtn, refreshLabel, '', 160));
         refreshBtn.addEventListener('mouseleave', hideTooltip);
         refreshBtn.addEventListener('click', async (event) => {
           event.stopPropagation();
@@ -2166,7 +2408,7 @@ function openModelPopup(triggerEl) {
           }
           const groupTitle = document.createElement('div');
           groupTitle.className = 'ag-cr-sep-group-label';
-          groupTitle.textContent = group.groupName;
+          groupTitle.textContent = core.localizeGroupName(group.groupName, currentLocale);
           popupEl.appendChild(groupTitle);
         }
 
@@ -2200,12 +2442,12 @@ function openModelPopup(triggerEl) {
           nameSpan.textContent = item.displayName;
           leftWrap.appendChild(nameSpan);
 
-          // Бейдж «New ⓘ» или одиночная иконка «ⓘ» — точно как в нативном Antigravity (тултип на всём бейдже целиком)
+          // Бейдж «Новинка ⓘ» / «New ⓘ» или одиночная иконка «ⓘ» — точно как в нативном Antigravity
           if (item.tagTitle) {
             const badge = document.createElement('span');
             badge.className = 'ag-cr-sep-badge';
             const badgeText = document.createElement('span');
-            badgeText.textContent = item.tagTitle;
+            badgeText.textContent = core.localizeTagTitle(item.tagTitle, currentLocale);
             badge.appendChild(badgeText);
 
             if (item.tagDescription) {
@@ -2234,7 +2476,7 @@ function openModelPopup(triggerEl) {
             const exhaustedIcon = document.createElement('span');
             exhaustedIcon.className = 'ag-cr-sep-quota-exhausted';
             exhaustedIcon.innerHTML = ICON_SPEED_14;
-            exhaustedIcon.addEventListener('mouseenter', () => showTooltip(exhaustedIcon, 'Quota reached', '', 120));
+            exhaustedIcon.addEventListener('mouseenter', () => showTooltip(exhaustedIcon, t('Лимит исчерпан', 'Quota reached'), '', 120));
             exhaustedIcon.addEventListener('mouseleave', hideTooltip);
             rightWrap.appendChild(exhaustedIcon);
           }
@@ -2304,7 +2546,7 @@ function openModelPopup(triggerEl) {
         iconSlot.innerHTML = ICON_TUNE_14;
         const textSpan = document.createElement('span');
         textSpan.className = 'ag-cr-sep-item-name';
-        textSpan.textContent = 'All Options';
+        textSpan.textContent = t('Все параметры', 'All Options');
         leftWrap.append(iconSlot, textSpan);
 
         const rightWrap = document.createElement('span');
@@ -2344,7 +2586,7 @@ function openModelPopup(triggerEl) {
 function cycleEffortOnTrigger(triggerEl, direction = 1, wrap = true) {
   const modelCtx = readModelContextFromTrigger(triggerEl);
   const domSuffix = readNativeTriggerSuffix(triggerEl);
-  const state = core.resolveActiveViewState(modelCtx, isTriggerLocked(triggerEl), domSuffix);
+  const state = core.resolveActiveViewState(modelCtx, isTriggerLocked(triggerEl), domSuffix, currentLocale);
   const eff = state.effortControl;
   if (!state.ready || state.isLocked || !eff.visible) {
     return false;
@@ -2371,7 +2613,7 @@ function shouldInterceptModelTrigger(triggerEl, event) {
   }
   const modelCtx = readModelContextFromTrigger(triggerEl);
   const domSuffix = readNativeTriggerSuffix(triggerEl);
-  const state = core.resolveActiveViewState(modelCtx, false, domSuffix);
+  const state = core.resolveActiveViewState(modelCtx, false, domSuffix, currentLocale);
   return Boolean(state.ready && !state.isSpecialMode);
 }
 
@@ -2657,7 +2899,7 @@ function bindTrigger(triggerEl) {
     kind: 'planner',
     triggerEl,
     onOpen: openPlannerPopup,
-    getTooltip: () => ({ text: 'Orchestrator planner' }),
+    getTooltip: () => ({ text: t('Планировщик Orchestrator', 'Orchestrator planner') }),
     allowWheelCycle: false,
   });
 
@@ -2666,7 +2908,7 @@ function bindTrigger(triggerEl) {
     triggerEl,
     onOpen: openEffortPopup,
     getTooltip: () => ({
-      text: 'Thinking effort',
+      text: t('Уровень рассуждений', 'Thinking effort'),
       kbd: settings.cycleEffortHotkey ? String(settings.cycleEffortHotkey) : '',
     }),
     allowWheelCycle: true,
@@ -2816,7 +3058,7 @@ function syncBinding(binding) {
   const modelCtx = readModelContextFromTrigger(triggerEl);
   const domSuffix = readNativeTriggerSuffix(triggerEl);
   const locked = isTriggerLocked(triggerEl);
-  const state = core.resolveActiveViewState(modelCtx, locked, domSuffix);
+  const state = core.resolveActiveViewState(modelCtx, locked, domSuffix, currentLocale);
 
   if (state.ready && state.effortControl.visible && state.effortControl.familyKey && state.effortControl.activeEffortKey) {
     saveRememberedEffort(state.effortControl.familyKey, state.effortControl.activeEffortKey);
@@ -2828,6 +3070,7 @@ function syncBinding(binding) {
   const plannerIconSig = resolveIconUriForScheme(planner.iconDetails);
 
   const signature = [
+    currentLocale,
     state.ready ? '1' : '0',
     state.shouldHideNativeSuffix ? '1' : '0',
     state.isLocked ? '1' : '0',
@@ -2858,7 +3101,16 @@ function syncBinding(binding) {
     plannerCtrl.setLeadingIcon(planner.iconDetails);
     plannerCtrl.btn.disabled = state.isLocked;
     plannerCtrl.btn.setAttribute('aria-disabled', state.isLocked ? 'true' : 'false');
-    plannerCtrl.btn.setAttribute('aria-label', `Orchestrator planner, current: ${planner.label}`);
+    plannerCtrl.btn.setAttribute(
+      'aria-label',
+      t(
+        {
+          ru: 'Планировщик Orchestrator, текущий: {label}',
+          en: 'Orchestrator planner, current: {label}',
+        },
+        { label: planner.label }
+      )
+    );
   } else {
     plannerCtrl.wrap.hidden = true;
     if (activePopup && activePopup.kind === 'planner' && activePopup.trigger === triggerEl) {
@@ -2874,7 +3126,16 @@ function syncBinding(binding) {
     effortCtrl.btn.classList.toggle('is-muted', isMutedTone);
     effortCtrl.btn.disabled = state.isLocked;
     effortCtrl.btn.setAttribute('aria-disabled', state.isLocked ? 'true' : 'false');
-    effortCtrl.btn.setAttribute('aria-label', `Thinking effort, current: ${effort.label}`);
+    effortCtrl.btn.setAttribute(
+      'aria-label',
+      t(
+        {
+          ru: 'Уровень рассуждений, текущий: {label}',
+          en: 'Thinking effort, current: {label}',
+        },
+        { label: effort.label }
+      )
+    );
   } else {
     effortCtrl.wrap.hidden = true;
     if (activePopup && activePopup.kind === 'effort' && activePopup.trigger === triggerEl) {
@@ -3180,6 +3441,15 @@ ctx.observeMutation(
 
 ctx.settings.onChange((nextSettings) => {
   settings = { ...nextSettings };
+  closeActivePopup();
+  for (const binding of triggerBindings.values()) {
+    binding.lastSignature = '';
+  }
+  scheduleSync();
+});
+
+ctx.i18n?.onChange?.((nextLocale) => {
+  currentLocale = nextLocale === 'ru' ? 'ru' : 'en';
   closeActivePopup();
   for (const binding of triggerBindings.values()) {
     binding.lastSignature = '';

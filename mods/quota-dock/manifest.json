@@ -1,9 +1,9 @@
 {
   "id": "quota-dock",
   "name": "Quota Dock",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "Antigravity Creative",
-  "description": "Лаконичный виджет остатка 5-часовых и недельных лимитов (Gemini, Claude) над кнопкой Settings с таймерами сброса и тихим автообновлением.",
+  "description": "Лаконичный виджет остатка 5-часовых и недельных лимитов (Gemini, Claude) над кнопкой «Настройки» с таймерами сброса и тихим автообновлением.",
   "icon": "icon.svg",
   "iconFit": "cover",
   "defaultEnabled": true,
@@ -22,21 +22,43 @@
     {
       "key": "show5h",
       "type": "toggle",
-      "label": "Показывать 5-часовой лимит (5h)",
+      "label": "Показывать 5-часовой лимит (5ч)",
       "default": true
     },
     {
       "key": "show7d",
       "type": "toggle",
-      "label": "Показывать недельный лимит (7d)",
+      "label": "Показывать недельный лимит (7д)",
       "default": true
     },
     {
       "key": "showResetTimers",
       "type": "toggle",
       "label": "Показывать время до сброса",
-      "description": "Отображать обратный отсчёт (например 3h 20m, 5d 21h) прямо под процентами.",
+      "description": "Отображать обратный отсчёт (например 3ч 20м, 5д 21ч) прямо под процентами.",
       "default": true
     }
-  ]
+  ],
+  "i18n": {
+    "en": {
+      "description": "Minimal widget showing remaining 5-hour and weekly quota limits (Gemini, Claude) above the Settings button with reset timers and silent auto-refresh.",
+      "sections": {
+        "Отображение": {
+          "label": "Display"
+        }
+      },
+      "settings": {
+        "show5h": {
+          "label": "Show 5-hour limit (5h)"
+        },
+        "show7d": {
+          "label": "Show weekly limit (7d)"
+        },
+        "showResetTimers": {
+          "label": "Show reset timers",
+          "description": "Display the countdown (e.g. 3h 20m, 5d 21h) right below the percentages."
+        }
+      }
+    }
+  }
 }

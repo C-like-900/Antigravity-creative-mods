@@ -13,7 +13,23 @@ const storage = await import(`./storage.mjs${cacheBust}`);
 
 export const OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 export const OAUTH_NOT_CONFIGURED_CODE = 'OAUTH_NOT_CONFIGURED';
-export const API_USER_AGENT = 'antigravity/2.42.0 windows/amd64';
+
+const CLIENT_VERSION = '2.43.1';
+
+/**
+ * Формирует User-Agent официального клиента Antigravity Hub.
+ * Сегмент `/hub/<version>` критичен: без него CloudCode API скрывает группу
+ * `Gemini Models` (`gemini-weekly` / `gemini-5h`) и новые модели Gemini 4.
+ */
+function buildApiUserAgent() {
+  const platformMap = { win32: 'windows', darwin: 'darwin', linux: 'linux' };
+  const archMap = { x64: 'amd64', arm64: 'arm64', ia32: '386' };
+  const osType = platformMap[process.platform] || process.platform;
+  const arch = archMap[process.arch] || process.arch;
+  return `antigravity/hub/${CLIENT_VERSION} (aidev_client; os_type=${osType}; arch=${arch})`;
+}
+
+export const API_USER_AGENT = buildApiUserAgent();
 
 const CLOUDCODE_ENDPOINTS = [
   'https://daily-cloudcode-pa.googleapis.com',
@@ -28,6 +44,12 @@ const WEEKLY_MS = 7 * 86_400 * 1_000;
 const FIVE_HOUR_CLASSIFICATION_LIMIT_MS = 6.5 * 3_600 * 1_000;
 const UNTOUCHED_BUCKET_TOLERANCE_MS = 120_000;
 const EPOCH_SECONDS_THRESHOLD = 1e11;
+
+// Unicode-границы вместо `\b`, т.к. в JS `\b` не считает кириллицу буквенными символами
+const FIVE_HOUR_WINDOW_PATTERN =
+  /(?:^|[^\p{L}\p{N}])(?:5\s*[hч]|5\s*hours?|5\s*час(?:а|ов)?|five\s*hours?|сесси[яию]|session)(?=$|[^\p{L}\p{N}])/iu;
+const WEEKLY_WINDOW_PATTERN =
+  /(?:^|[^\p{L}\p{N}])(?:7\s*[dд]|7\s*days?|7\s*дн(?:я|ей)|week(?:ly)?|недел\p{L}*)(?=$|[^\p{L}\p{N}])/iu;
 
 // ============================================================================
 // 2. Чистые вспомогательные функции для квот и моделей
@@ -82,7 +104,9 @@ export function classifyModelFamily(modelName, displayName) {
     combinedKey.includes('gemini') ||
     combinedKey.includes('carbon') ||
     combinedKey.includes('hydrogen') ||
+    combinedKey.includes('helium') ||
     combinedKey.includes('neon') ||
+    combinedKey.includes('nano-banana') ||
     combinedKey.includes('flash')
   ) {
     return 'gemini';
@@ -92,17 +116,20 @@ export function classifyModelFamily(modelName, displayName) {
 }
 
 /**
- * Проверяет, что сохранённый бакет имеет валидный процент и время сброса строго в будущем.
+ * Проверяет, что сохранённый бакет пригоден для сохранения между обновлениями:
+ * - либо имеет время сброса строго в будущем;
+ * - либо был явно получен из авторитетного источника (`redux` или `api-summary`).
+ * Старые синтетические `{ percentage: 100, reset_time: null }` без авторитетного источника отбрасываются.
  */
-function isFutureSummaryBucket(bucket, nowMs) {
+function isRetainableSummaryBucket(bucket, nowMs) {
   if (!bucket || typeof bucket.percentage !== 'number') {
     return false;
   }
-  if (!bucket.reset_time) {
-    return false;
+  if (bucket.reset_time) {
+    const resetAtMs = Date.parse(bucket.reset_time);
+    return Number.isFinite(resetAtMs) && resetAtMs > nowMs;
   }
-  const resetAtMs = Date.parse(bucket.reset_time);
-  return Number.isFinite(resetAtMs) && resetAtMs > nowMs;
+  return bucket.source === 'redux' || bucket.source === 'api-summary';
 }
 
 /**
@@ -121,20 +148,27 @@ function isUntouchedPlaceholderBucket(percentage, resetTime, nowMs, expectedDura
 }
 
 /**
- * Убирает бессмысленный таймер «5ч 0м» у 100%-го 5-часового окна, которое ещё не расходовалось.
+ * Убирает бессмысленный таймер (`5ч 0м` или `7д 0ч`) у 100%-го окна,
+ * которое ещё не расходовалось, сохраняя `source` и `observed_at`.
  */
-function cleanUntouchedFiveHourBucket(bucket, nowMs) {
+function cleanUntouchedBucket(bucket, nowMs, expectedDurationMs) {
   if (!bucket) {
     return null;
   }
-  if (isUntouchedPlaceholderBucket(bucket.percentage, bucket.reset_time, nowMs, FIVE_HOUR_MS)) {
-    return { percentage: 100, reset_time: null };
+  if (isUntouchedPlaceholderBucket(bucket.percentage, bucket.reset_time, nowMs, expectedDurationMs)) {
+    return {
+      ...bucket,
+      percentage: 100,
+      reset_time: null,
+    };
   }
   return bucket;
 }
 
 /**
- * Извлекает список моделей с заполненным `quotaInfo.remainingFraction` из ответа `fetchAvailableModels`.
+ * Извлекает список моделей с `quotaInfo` из ответа `fetchAvailableModels`.
+ * Учитывает особенность proto3 JSON: нулевой `remainingFraction: 0` при исчерпании
+ * квоты может быть опущен сервером, хотя `resetTime` присутствует.
  */
 function extractModelsFromApiData(apiData) {
   const modelsMap = apiData?.models && typeof apiData.models === 'object' ? apiData.models : {};
@@ -148,14 +182,20 @@ function extractModelsFromApiData(apiData) {
     if (!quotaInfo || typeof quotaInfo !== 'object') {
       continue;
     }
-    if (typeof quotaInfo.remainingFraction !== 'number') {
-      continue;
+
+    let remainingFraction = quotaInfo.remainingFraction;
+    if (typeof remainingFraction !== 'number') {
+      if (remainingFraction === undefined && quotaInfo.resetTime) {
+        remainingFraction = 0;
+      } else {
+        continue;
+      }
     }
 
     extractedModels.push({
       display_name: modelInfo.displayName || null,
       name: modelName,
-      percentage: Math.max(0, Math.min(100, Math.round(quotaInfo.remainingFraction * 100))),
+      percentage: Math.max(0, Math.min(100, Math.round(remainingFraction * 100))),
       reset_time: quotaInfo.resetTime || null,
     });
   }
@@ -188,35 +228,10 @@ function mergeDerivedSummaryFromModels(modelsList, targetSummary, nowMs) {
       targetSummary[family][bucketSlot] = {
         percentage: modelItem.percentage,
         reset_time: modelItem.reset_time,
+        source: 'api',
       };
     }
   }
-}
-
-/**
- * Вычисляет минимальный актуальный процент Gemini среди моделей `fetchAvailableModels`.
- * Так как API отдаёт `min(gemini-5h, gemini-weekly)`, ни один живой бакет Gemini не может
- * быть строго ниже этого значения — иначе Google выполнил досрочный сброс квот.
- */
-function computeLiveGeminiFloor(allModels, nowMs) {
-  let liveFloor = null;
-
-  for (const modelItem of allModels) {
-    if (classifyModelFamily(modelItem.name, modelItem.display_name) !== 'gemini') {
-      continue;
-    }
-    if (modelItem.reset_time) {
-      const resetAtMs = Date.parse(modelItem.reset_time);
-      if (Number.isFinite(resetAtMs) && resetAtMs <= nowMs) {
-        continue;
-      }
-    }
-    if (liveFloor === null || modelItem.percentage < liveFloor) {
-      liveFloor = modelItem.percentage;
-    }
-  }
-
-  return liveFloor;
 }
 
 // ============================================================================
@@ -377,7 +392,11 @@ function resolveTierName(codeAssistPayload) {
 /**
  * Разбирает группы бакетов из ответа CloudCode или AICode и заполняет объект `targetSummary`.
  */
-function parseSummaryGroups(groupsList, targetSummary, { allowUntouchedGemini = true } = {}) {
+function parseSummaryGroups(
+  groupsList,
+  targetSummary,
+  { allowGemini = true, allowUntouchedGemini = true, source = 'api-summary' } = {}
+) {
   if (!Array.isArray(groupsList)) {
     return;
   }
@@ -386,40 +405,80 @@ function parseSummaryGroups(groupsList, targetSummary, { allowUntouchedGemini = 
   for (const group of groupsList) {
     const bucketsList = Array.isArray(group?.buckets) ? group.buckets : [];
     for (const bucket of bucketsList) {
-      applyParsedSummaryBucket(bucket, targetSummary, nowMs, allowUntouchedGemini);
+      applyParsedSummaryBucket(bucket, targetSummary, nowMs, {
+        allowGemini,
+        allowUntouchedGemini,
+        source,
+      });
     }
   }
 }
 
 /**
  * Классифицирует один бакет сводки в слот Gemini/Claude (`fiveHour` или `weekly`).
+ * Учитывает, что proto3 JSON может опустить `remainingFraction: 0` у исчерпанного бакета.
  */
-function applyParsedSummaryBucket(bucket, targetSummary, nowMs, allowUntouchedGemini) {
-  if (typeof bucket?.remainingFraction !== 'number') {
-    return;
+function applyParsedSummaryBucket(
+  bucket,
+  targetSummary,
+  nowMs,
+  { allowGemini = true, allowUntouchedGemini = true, source = 'api-summary' } = {}
+) {
+  let remainingFraction = bucket?.remainingFraction;
+  if (typeof remainingFraction !== 'number') {
+    const isProtoZeroExhausted =
+      remainingFraction === undefined &&
+      Boolean(bucket?.bucketId || bucket?.window || bucket?.refreshWindowLabel) &&
+      Boolean(bucket?.resetTime || bucket?.description);
+    if (!isProtoZeroExhausted) {
+      return;
+    }
+    remainingFraction = 0;
   }
 
   const bucketId = String(bucket.bucketId || '').toLowerCase();
-  const windowLabel = String(bucket.window || bucket.refreshWindowLabel || '').toLowerCase();
-  const percentage = Math.max(0, Math.min(100, Math.round(bucket.remainingFraction * 100)));
+  const rawWindowLabel = String(bucket.window || bucket.refreshWindowLabel || '')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/([а-яё])([А-ЯЁ])/g, '$1 $2')
+    .replace(/([A-Za-z])([А-Яа-яЁё])/g, '$1 $2')
+    .replace(/([А-Яа-яЁё])([A-Za-z])/g, '$1 $2')
+    .replace(/([A-Za-zА-Яа-яЁё])(\d)/g, '$1 $2')
+    .replace(/(\d)([A-Za-zА-Яа-яЁё])/g, '$1 $2')
+    .replace(/[_:/-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  const isFiveHourWindow = rawWindowLabel === '5h' || rawWindowLabel === '5ч' || FIVE_HOUR_WINDOW_PATTERN.test(rawWindowLabel);
+  const isWeeklyWindow = rawWindowLabel === 'weekly' || WEEKLY_WINDOW_PATTERN.test(rawWindowLabel);
+  const percentage = Math.max(0, Math.min(100, Math.round(remainingFraction * 100)));
   const resetTime = bucket.resetTime || null;
-  const normalizedBucket = { percentage, reset_time: resetTime };
+  const observedAtSec = Math.floor(nowMs / 1_000);
+  const normalizedBucket = {
+    percentage,
+    reset_time: resetTime,
+    source,
+    observed_at: observedAtSec,
+  };
 
-  if (bucketId === '3p-5h' || (bucketId.includes('3p') && windowLabel === '5h')) {
+  if (bucketId === '3p-5h' || (bucketId.includes('3p') && isFiveHourWindow)) {
     if (!targetSummary.claude.fiveHour) {
       targetSummary.claude.fiveHour = normalizedBucket;
     }
     return;
   }
 
-  if (bucketId === '3p-weekly' || bucketId === 'claude:weekly' || (bucketId.includes('3p') && windowLabel === 'weekly')) {
+  if (bucketId === '3p-weekly' || bucketId === 'claude:weekly' || (bucketId.includes('3p') && isWeeklyWindow)) {
     if (!targetSummary.claude.weekly || percentage < targetSummary.claude.weekly.percentage) {
       targetSummary.claude.weekly = normalizedBucket;
     }
     return;
   }
 
-  if (bucketId === 'gemini-5h' || bucketId === 'gemini:5h' || (bucketId.includes('gemini') && windowLabel === '5h')) {
+  if (!allowGemini) {
+    return;
+  }
+
+  if (bucketId === 'gemini-5h' || bucketId === 'gemini:5h' || (bucketId.includes('gemini') && isFiveHourWindow)) {
     const isUntouched = isUntouchedPlaceholderBucket(percentage, resetTime, nowMs, FIVE_HOUR_MS);
     if ((allowUntouchedGemini || !isUntouched) && !targetSummary.gemini.fiveHour) {
       targetSummary.gemini.fiveHour = normalizedBucket;
@@ -427,7 +486,7 @@ function applyParsedSummaryBucket(bucket, targetSummary, nowMs, allowUntouchedGe
     return;
   }
 
-  if (bucketId === 'gemini-weekly' || bucketId === 'gemini:weekly' || (bucketId.includes('gemini') && windowLabel === 'weekly')) {
+  if (bucketId === 'gemini-weekly' || bucketId === 'gemini:weekly' || (bucketId.includes('gemini') && isWeeklyWindow)) {
     const isUntouched = isUntouchedPlaceholderBucket(percentage, resetTime, nowMs, WEEKLY_MS);
     if (allowUntouchedGemini || !isUntouched) {
       if (!targetSummary.gemini.weekly || percentage < targetSummary.gemini.weekly.percentage) {
@@ -438,40 +497,50 @@ function applyParsedSummaryBucket(bucket, targetSummary, nowMs, allowUntouchedGe
 }
 
 /**
- * Параллельно опрашивает `retrieveUserQuotaSummary` и `aicode v1alpha:fetchQuotaStatus`,
- * чтобы собрать 5h и недельные бакеты по обоим семействам моделей.
+ * Опрашивает `v1internal:retrieveUserQuotaSummary` на эндпоинтах CloudCode (`daily` и `prod`),
+ * собирая 5ч и недельные бакеты для Gemini и Claude/GPT.
+ * Если первый хост вернул неполный ответ (например без Gemini), добирает недостающие группы со второго.
+ * Резервный `aicode` вызывается только при отсутствии данных по 3P/Claude (Gemini оттуда не берётся).
  */
-async function fetchQuotaSummary(accessToken) {
+async function fetchQuotaSummary(accessToken, projectId) {
   const summary = {
     gemini: { fiveHour: null, weekly: null },
     claude: { fiveHour: null, weekly: null },
   };
+  const requestBody = projectId ? JSON.stringify({ project: projectId }) : '{}';
 
-  const cloudCodeRequest = (async () => {
-    for (const baseUrl of CLOUDCODE_ENDPOINTS) {
-      try {
-        const response = await fetch(`${baseUrl}/v1internal:retrieveUserQuotaSummary`, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            'Content-Type': 'application/json',
-            'User-Agent': API_USER_AGENT,
-          },
-          body: JSON.stringify({}),
-        });
-        if (!response.ok) {
-          continue;
-        }
-        const payload = await response.json();
-        parseSummaryGroups(payload?.groups, summary, { allowUntouchedGemini: true });
-        return;
-      } catch {
-        // Пробуем следующий эндпоинт CloudCode
+  for (const baseUrl of CLOUDCODE_ENDPOINTS) {
+    try {
+      const response = await fetch(`${baseUrl}/v1internal:retrieveUserQuotaSummary`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+          'User-Agent': API_USER_AGENT,
+        },
+        body: requestBody,
+      });
+      if (!response.ok) {
+        continue;
       }
-    }
-  })();
+      const payload = await response.json();
+      parseSummaryGroups(payload?.groups, summary, {
+        allowGemini: true,
+        allowUntouchedGemini: true,
+        source: 'api-summary',
+      });
 
-  const aiCodeRequest = (async () => {
+      const hasGeminiSummary = Boolean(summary.gemini.weekly || summary.gemini.fiveHour);
+      const hasClaudeSummary = Boolean(summary.claude.weekly || summary.claude.fiveHour);
+      if (hasGeminiSummary && hasClaudeSummary) {
+        break;
+      }
+    } catch {
+      // Пробуем следующий эндпоинт CloudCode
+    }
+  }
+
+  if (!summary.claude.weekly && !summary.claude.fiveHour) {
     try {
       const response = await fetch(AICODE_QUOTA_STATUS_URL, {
         method: 'GET',
@@ -480,18 +549,20 @@ async function fetchQuotaSummary(accessToken) {
           'User-Agent': API_USER_AGENT,
         },
       });
-      if (!response.ok) {
-        return;
+      if (response.ok) {
+        const payload = await response.json();
+        // AICode отдаёт отдельный пул Gemini (всегда 100%), поэтому используем его только как резерв для 3P/Claude
+        parseSummaryGroups(payload?.quotaSummary?.groups, summary, {
+          allowGemini: false,
+          allowUntouchedGemini: false,
+          source: 'aicode',
+        });
       }
-      const payload = await response.json();
-      // AICode для неиспользованного Gemini отдаёт фиктивные 100%-бакеты, поэтому фильтруем их
-      parseSummaryGroups(payload?.quotaSummary?.groups, summary, { allowUntouchedGemini: false });
     } catch {
       // Эндпоинт aicode опционален и не должен ронять обновление квот
     }
-  })();
+  }
 
-  await Promise.all([cloudCodeRequest, aiCodeRequest]);
   return summary;
 }
 
@@ -504,6 +575,8 @@ async function fetchQuotaSummary(accessToken) {
  * автоматически обновляя OAuth-токен при ответе 401.
  */
 async function fetchModelsFromEndpoint(baseUrl, accountRecord, tokenContext, dataDir) {
+  const projectId = accountRecord?.project_id || null;
+  const requestBody = JSON.stringify(projectId ? { project: projectId } : {});
   const requestInit = () => ({
     method: 'POST',
     headers: {
@@ -511,7 +584,7 @@ async function fetchModelsFromEndpoint(baseUrl, accountRecord, tokenContext, dat
       'Content-Type': 'application/json',
       'User-Agent': API_USER_AGENT,
     },
-    body: JSON.stringify({}),
+    body: requestBody,
   });
 
   let response = await fetch(`${baseUrl}/v1internal:fetchAvailableModels`, requestInit());
@@ -538,8 +611,9 @@ async function fetchModelsFromEndpoint(baseUrl, accountRecord, tokenContext, dat
 }
 
 /**
- * Объединяет свежую сводку API, выведенные из моделей бакеты и прошлый кэш аккаунта,
- * отбрасывая устаревшие бакеты при досрочном сбросе лимитов Google.
+ * Объединяет свежую сводку API, выведенные из моделей бакеты и прошлый кэш аккаунта.
+ * Не синтезирует фиктивные 100% для недельного окна Gemini и не удаляет реальные недельные
+ * значения (например 21%), даже если 5-часовое окно выше (например 63% или 100%).
  */
 function buildMergedQuotaSummary({
   summaryBuckets,
@@ -555,49 +629,46 @@ function buildMergedQuotaSummary({
   mergeDerivedSummaryFromModels(primaryModels, derivedSummary, nowMs);
   mergeDerivedSummaryFromModels(secondaryModels, derivedSummary, nowMs);
 
-  const liveGeminiFloor = computeLiveGeminiFloor([...primaryModels, ...secondaryModels], nowMs);
-
-  const keepValidPreviousBucket = (previousBucket, floorPercentage) => {
-    if (!isFutureSummaryBucket(previousBucket, nowMs)) {
-      return null;
-    }
-    if (floorPercentage !== null && previousBucket.percentage < floorPercentage) {
+  const keepValidPreviousBucket = (previousBucket) => {
+    if (!isRetainableSummaryBucket(previousBucket, nowMs)) {
       return null;
     }
     return previousBucket;
   };
 
-  let geminiWeekly = summaryBuckets.gemini.weekly || derivedSummary.gemini.weekly;
-  if (!geminiWeekly) {
-    if (liveGeminiFloor === 100) {
-      geminiWeekly = { percentage: 100, reset_time: null };
-    } else {
-      geminiWeekly = keepValidPreviousBucket(previousSummary?.gemini?.weekly, liveGeminiFloor);
-    }
-  }
-
   return {
     gemini: {
-      fiveHour: cleanUntouchedFiveHourBucket(
+      fiveHour: cleanUntouchedBucket(
         summaryBuckets.gemini.fiveHour ||
           derivedSummary.gemini.fiveHour ||
-          keepValidPreviousBucket(previousSummary?.gemini?.fiveHour, liveGeminiFloor),
-        nowMs
+          keepValidPreviousBucket(previousSummary?.gemini?.fiveHour),
+        nowMs,
+        FIVE_HOUR_MS
       ),
-      weekly: geminiWeekly,
+      weekly: cleanUntouchedBucket(
+        summaryBuckets.gemini.weekly ||
+          derivedSummary.gemini.weekly ||
+          keepValidPreviousBucket(previousSummary?.gemini?.weekly),
+        nowMs,
+        WEEKLY_MS
+      ),
     },
     claude: {
       // Для Claude авторитетным источником является retrieveUserQuotaSummary, а не список моделей
-      fiveHour: cleanUntouchedFiveHourBucket(
+      fiveHour: cleanUntouchedBucket(
         summaryBuckets.claude.fiveHour ||
           derivedSummary.claude.fiveHour ||
-          keepValidPreviousBucket(previousSummary?.claude?.fiveHour, null),
-        nowMs
+          keepValidPreviousBucket(previousSummary?.claude?.fiveHour),
+        nowMs,
+        FIVE_HOUR_MS
       ),
-      weekly:
+      weekly: cleanUntouchedBucket(
         summaryBuckets.claude.weekly ||
-        derivedSummary.claude.weekly ||
-        keepValidPreviousBucket(previousSummary?.claude?.weekly, null),
+          derivedSummary.claude.weekly ||
+          keepValidPreviousBucket(previousSummary?.claude?.weekly),
+        nowMs,
+        WEEKLY_MS
+      ),
     },
   };
 }
@@ -655,7 +726,7 @@ export async function fetchAccountQuota(dataDir, accountEntry) {
       return null;
     }),
     fetchCodeAssistInfo(tokenContext.accessToken),
-    fetchQuotaSummary(tokenContext.accessToken),
+    fetchQuotaSummary(tokenContext.accessToken, accountRecord.project_id || null),
   ]);
 
   if (!primaryResponse && secondaryResponse?.isForbidden) {
@@ -722,6 +793,9 @@ export function syncLiveQuotaSummary(dataDir, { email, windows, observedAtMs } =
     claude: { fiveHour: null, weekly: null },
   };
 
+  const isValidObservedMs = typeof observedAtMs === 'number' && Number.isFinite(observedAtMs) && observedAtMs > 0;
+  const observedSec = isValidObservedMs ? Math.floor(observedAtMs / 1_000) : Math.floor(nowMs / 1_000);
+
   const toStoredBucket = (liveWindow, previousBucket) => {
     if (liveWindow && typeof liveWindow.percentage === 'number' && Number.isFinite(liveWindow.percentage)) {
       const percentage = Math.max(0, Math.min(100, Math.round(liveWindow.percentage)));
@@ -729,9 +803,14 @@ export function syncLiveQuotaSummary(dataDir, { email, windows, observedAtMs } =
       if (typeof liveWindow.resetAtMs === 'number' && Number.isFinite(liveWindow.resetAtMs) && liveWindow.resetAtMs > 0) {
         resetIso = new Date(liveWindow.resetAtMs).toISOString();
       }
-      return { percentage, reset_time: resetIso };
+      return {
+        percentage,
+        reset_time: resetIso,
+        source: 'redux',
+        observed_at: observedSec,
+      };
     }
-    return isFutureSummaryBucket(previousBucket, nowMs) ? previousBucket : null;
+    return isRetainableSummaryBucket(previousBucket, nowMs) ? previousBucket : null;
   };
 
   const nextSummary = {
@@ -744,9 +823,6 @@ export function syncLiveQuotaSummary(dataDir, { email, windows, observedAtMs } =
       weekly: toStoredBucket(windows.claude?.weekly, previousSummary.claude?.weekly),
     },
   };
-
-  const isValidObservedMs = typeof observedAtMs === 'number' && Number.isFinite(observedAtMs) && observedAtMs > 0;
-  const observedSec = isValidObservedMs ? Math.floor(observedAtMs / 1_000) : Math.floor(nowMs / 1_000);
 
   accountRecord.quota = {
     credits: accountRecord.quota?.credits || [],

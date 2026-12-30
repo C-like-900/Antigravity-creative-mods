@@ -10,17 +10,21 @@
    ============================================================================ */
 
 /* Во время короткого клика по системному индикатору контекста выставляем
-   атрибут data-ag-cr-qd-quiet="1" на <html>, чтобы поповер квот (Radix и Base UI)
-   не мигал на экране, пока Antigravity отправляет запрос modelQuotaApi. */
+   атрибут data-ag-cr-qd-quiet="1" на <html>, чтобы поповер квот (Radix и Base UI,
+   включая сам портал и внутренние панели context-usage-panel / model-quota-panel)
+   оставался полностью невидимым и закрывался без анимации и мигания. */
 html[data-ag-cr-qd-quiet="1"] [data-radix-popper-content-wrapper],
-html[data-ag-cr-qd-quiet="1"] [data-testid="context-usage-popover"],
-html[data-ag-cr-qd-quiet="1"] [data-popover-popup]:has([data-testid="context-usage-popover"]),
-html[data-ag-cr-qd-quiet="1"] [data-base-ui-portal]:has([data-testid="context-usage-popover"]),
-html[data-ag-cr-qd-quiet="1"] div:has(> [data-testid="context-usage-popover"]) {
+html[data-ag-cr-qd-quiet="1"] [data-base-ui-portal]:has([data-testid="context-usage-panel"], [data-testid="model-quota-panel"], [data-testid="context-usage-popover"]),
+html[data-ag-cr-qd-quiet="1"] [data-base-ui-portal]:has([data-testid="context-usage-panel"], [data-testid="model-quota-panel"], [data-testid="context-usage-popover"]) *,
+html[data-ag-cr-qd-quiet="1"] [data-popover-popup]:has([data-testid="context-usage-panel"], [data-testid="model-quota-panel"], [data-testid="context-usage-popover"]),
+html[data-ag-cr-qd-quiet="1"] [data-testid="context-usage-panel"],
+html[data-ag-cr-qd-quiet="1"] [data-testid="model-quota-panel"],
+html[data-ag-cr-qd-quiet="1"] [data-testid="context-usage-popover"] {
   opacity: 0 !important;
   visibility: hidden !important;
   pointer-events: none !important;
   transition: none !important;
+  animation: none !important;
 }
 
 /* ============================================================================

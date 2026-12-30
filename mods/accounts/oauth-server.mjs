@@ -189,10 +189,29 @@ function escapeCallbackHtml(rawText) {
 // 4. Обработка callback-запроса и запуск OAuth-сервера
 // ============================================================================
 
+const CALLBACK_TEXTS = {
+  ru: {
+    signInError: (reason) => `Ошибка входа: ${reason}`,
+    closeTab: 'Можете закрыть эту вкладку.',
+    invalidResponse: 'Некорректный OAuth ответ',
+    successTitle: (email) => `Аккаунт ${email} успешно добавлен!`,
+    successSub: 'Можете закрыть эту вкладку и вернуться в Antigravity.',
+  },
+  en: {
+    signInError: (reason) => `Sign-in error: ${reason}`,
+    closeTab: 'You can close this tab.',
+    invalidResponse: 'Invalid OAuth response',
+    successTitle: (email) => `Account ${email} added successfully!`,
+    successSub: 'You can close this tab and return to Antigravity.',
+  },
+};
+
 /**
  * Обрабатывает входящий HTTP-запрос на локальный callback-сервер после возврата из Google OAuth.
  */
-async function handleOAuthCallbackRequest(request, response, server, dataDir, expectedState, oauthCredentials) {
+async function handleOAuthCallbackRequest(request, response, server, dataDir, expectedState, oauthCredentials, lang) {
+  const texts = CALLBACK_TEXTS[lang === 'en' ? 'en' : 'ru'];
+
   try {
     const requestUrl = new URL(request.url || '/', 'http://127.0.0.1');
     if (requestUrl.pathname !== '/callback') {
@@ -204,7 +223,9 @@ async function handleOAuthCallbackRequest(request, response, server, dataDir, ex
     const errorParam = requestUrl.searchParams.get('error');
     if (errorParam) {
       response.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
-      response.end(`<h3>Ошибка входа: ${escapeCallbackHtml(errorParam)}</h3><p>Можете закрыть эту вкладку.</p>`);
+      response.end(
+        `<h3>${escapeCallbackHtml(texts.signInError(errorParam))}</h3><p>${escapeCallbackHtml(texts.closeTab)}</p>`
+      );
       server.close();
       return;
     }
@@ -213,7 +234,7 @@ async function handleOAuthCallbackRequest(request, response, server, dataDir, ex
     const returnedState = requestUrl.searchParams.get('state');
     if (!authorizationCode || returnedState !== expectedState) {
       response.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
-      response.end('<h3>Некорректный OAuth ответ</h3>');
+      response.end(`<h3>${escapeCallbackHtml(texts.invalidResponse)}</h3>`);
       return;
     }
 
@@ -247,8 +268,8 @@ async function handleOAuthCallbackRequest(request, response, server, dataDir, ex
     response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     response.end(
       `<html><body style="font-family:system-ui;background:#120e0b;color:#eee;padding:32px;text-align:center">
-        <h2>Аккаунт ${escapeCallbackHtml(email)} успешно добавлен!</h2>
-        <p>Можете закрыть эту вкладку и вернуться в Antigravity.</p>
+        <h2>${escapeCallbackHtml(texts.successTitle(email))}</h2>
+        <p>${escapeCallbackHtml(texts.successSub)}</p>
       </body></html>`
     );
     server.close();
@@ -264,7 +285,7 @@ async function handleOAuthCallbackRequest(request, response, server, dataDir, ex
  * открывает страницу входа Google в браузере и сразу возвращает `{ started: true, authUrl }`,
  * чтобы RPC-вызов из UI не зависал в ожидании действий пользователя.
  */
-export async function startOAuthLogin(dataDir, { timeoutMs = DEFAULT_OAUTH_TIMEOUT_MS } = {}) {
+export async function startOAuthLogin(dataDir, { timeoutMs = DEFAULT_OAUTH_TIMEOUT_MS, lang = 'ru' } = {}) {
   const oauthCredentials = storage.resolveOAuthCredentials(dataDir);
   if (!oauthCredentials.configured) {
     throw cloudCodeApi.createOAuthNotConfiguredError();
@@ -277,7 +298,7 @@ export async function startOAuthLogin(dataDir, { timeoutMs = DEFAULT_OAUTH_TIMEO
     let isSettled = false;
 
     const server = http.createServer((request, response) => {
-      void handleOAuthCallbackRequest(request, response, server, dataDir, stateToken, oauthCredentials);
+      void handleOAuthCallbackRequest(request, response, server, dataDir, stateToken, oauthCredentials, lang);
     });
 
     activeOAuthServer = server;

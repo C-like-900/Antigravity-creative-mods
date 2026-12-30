@@ -22,6 +22,10 @@ const DEFAULT_AUTO_REFRESH_SECONDS = 300;
 const MIN_AUTO_REFRESH_GAP_MS = 9_000;
 const STALE_GRACE_MS = 1_000;
 const REDUX_FRESHNESS_TOLERANCE_MS = 5_000;
+const REDUX_SYNC_DEBOUNCE_MS = 600;
+const REDUX_ATTACH_RETRY_MS = 3_000;
+const QUOTA_DOCK_SNAPSHOT_KEY = 'ag-cr-qd-full-snap-v2';
+const QUOTA_DOCK_SNAPSHOT_MAX_AGE_MS = 30 * 60 * 1_000;
 const RPC_REFRESH_TIMEOUT_MS = 45_000;
 const RPC_SWITCH_TIMEOUT_MS = 30_000;
 const OAUTH_NOT_CONFIGURED_CODE = 'OAUTH_NOT_CONFIGURED';
@@ -36,10 +40,21 @@ const SECONDS_PER_DAY = 86_400;
 const SECONDS_PER_HOUR = 3_600;
 const SECONDS_PER_MINUTE = 60;
 
+const DEFAULT_SIDEBAR_LABELS = {
+  ru: 'Аккаунты',
+  en: 'Accounts',
+};
+
+// Unicode-границы вместо `\b`, т.к. в JS `\b` работает только для ASCII и ломается на кириллице
+const REDUX_FIVE_HOUR_SLOT_PATTERN =
+  /(?:^|[^\p{L}\p{N}])(?:5\s*[hч]|5\s*hours?|5\s*час(?:а|ов)?|five\s*hours?|short|session|сесси[яию]|коротк\p{L}*)(?=$|[^\p{L}\p{N}])/iu;
+const REDUX_WEEKLY_SLOT_PATTERN =
+  /(?:^|[^\p{L}\p{N}])(?:7\s*[dд]|7\s*days?|7\s*дн(?:я|ей)|week(?:ly)?|недел\p{L}*|month(?:ly)?|месяц\p{L}*)(?=$|[^\p{L}\p{N}])/iu;
+
 const I18N = {
   ru: {
     title: 'Аккаунты',
-    online: 'Автономный режим (live)',
+    online: 'Автономный режим',
     offline: 'Локальный кэш',
     launch: 'Добавить аккаунт',
     launching: 'Запуск...',
@@ -48,7 +63,7 @@ const I18N = {
     addAccount: 'Добавить (OAuth)',
     searchPlaceholder: 'Поиск по email, имени, тарифу...',
     sortCurrent: 'Текущий сначала',
-    sortGemini5h: 'Gemini 5h ↓',
+    sortGemini5h: 'Gemini 5ч ↓',
     sortGeminiW: 'Gemini Неделя ↓',
     sortClaudeW: 'Claude Неделя ↓',
     sortEmail: 'Email A–Z',
@@ -60,7 +75,7 @@ const I18N = {
     activeAccount: 'Активный аккаунт',
     switchAccount: 'Сменить аккаунт',
     updated: 'Обновление',
-    fiveHour: '5h',
+    fiveHour: '5ч',
     weekly: 'Неделя',
     resetDone: 'Сброшено',
     regionRestricted: 'Регион / доступ ограничен',
@@ -74,7 +89,6 @@ const I18N = {
     confirmDelete: 'Удалить',
     deleting: 'Удаление...',
     deleteSuccess: (email) => `Аккаунт ${email} удалён.`,
-    showing: (shown, total) => `Показано ${shown} из ${total}`,
     emptyTitle: 'Нет сохранённых аккаунтов',
     emptyDesc: 'Нажмите «Добавить (OAuth)», чтобы подключить новый Google-аккаунт через OAuth.',
     noMatches: 'По запросу ничего не найдено',
@@ -115,12 +129,16 @@ const I18N = {
     oauthStatusConfigured: 'Настроено',
     oauthStatusNotConfigured: 'Не настроено',
     oauthSourceStore: 'Локальное зашифрованное хранилище',
+    oauthSourceAppData: 'Файл в AppData',
     oauthSourceEnv: 'Переменные окружения',
     oauthModalTitle: 'Настройка Google OAuth',
     oauthModalSub: 'Укажите Client ID и Client Secret один раз — они шифруются (AES-256-GCM) и хранятся строго локально на этом устройстве.',
     oauthPromptAddAccount: 'Чтобы подключить новый Google-аккаунт через OAuth, один раз укажите OAuth Client ID и Client Secret.',
     oauthPromptRefreshToken: 'Срок действия токена истёк. Чтобы автоматически обновить его через refresh_token, один раз укажите OAuth Client ID и Client Secret.',
-    oauthHintText: 'Можно также задать переменные окружения AG_CREATIVE_OAUTH_CLIENT_ID и AG_CREATIVE_OAUTH_CLIENT_SECRET. Секрет никогда не отображается в интерфейсе открытым текстом.',
+    oauthHintText: 'Можно также положить JSON в AppData (Antigravity Creative/accounts-oauth.json) или задать переменные окружения AG_CREATIVE_OAUTH_CLIENT_ID и AG_CREATIVE_OAUTH_CLIENT_SECRET.',
+    importCurrent: 'Импортировать текущий',
+    importingCurrent: 'Импорт...',
+    importCurrentSuccess: (email) => `Текущий аккаунт ${email} импортирован.`,
     oauthClientIdLabel: 'OAuth Client ID',
     oauthClientIdPlaceholder: 'ID клиента Google OAuth (Desktop app)',
     oauthClientSecretLabel: 'OAuth Client Secret',
@@ -138,6 +156,9 @@ const I18N = {
     oauthClearedToast: 'Локальные OAuth-ключи удалены.',
     oauthValidationClientId: 'Укажите корректный OAuth Client ID (без пробелов).',
     oauthValidationClientSecret: 'Укажите корректный OAuth Client Secret (без пробелов).',
+    oauthSaveError: 'Не удалось сохранить учётные данные OAuth.',
+    switchError: 'Не удалось переключить аккаунт.',
+    deleteError: 'Не удалось удалить аккаунт.',
     units: { days: 'д', hours: 'ч', minutes: 'м' },
   },
   en: {
@@ -177,7 +198,6 @@ const I18N = {
     confirmDelete: 'Delete',
     deleting: 'Deleting...',
     deleteSuccess: (email) => `Deleted account ${email}.`,
-    showing: (shown, total) => `Showing ${shown} of ${total}`,
     emptyTitle: 'No saved accounts',
     emptyDesc: 'Click "Add Account (OAuth)" to connect a Google account via OAuth.',
     noMatches: 'No accounts match your search',
@@ -202,7 +222,7 @@ const I18N = {
     themeCustomLabel: 'Custom colors',
     themeReset: 'Reset (Auto)',
     themeDone: 'Done',
-    presetAuto: 'Auto (Host)',
+    presetAuto: 'Auto (Antigravity)',
     presetNeutral: 'Neutral Dark',
     presetLight: 'Light',
     presetEmber: 'Ember',
@@ -218,12 +238,16 @@ const I18N = {
     oauthStatusConfigured: 'Configured',
     oauthStatusNotConfigured: 'Not configured',
     oauthSourceStore: 'Local encrypted storage',
+    oauthSourceAppData: 'AppData file',
     oauthSourceEnv: 'Environment variables',
     oauthModalTitle: 'Google OAuth Setup',
     oauthModalSub: 'Enter Client ID and Client Secret once — they are encrypted (AES-256-GCM) and kept strictly local on this device.',
     oauthPromptAddAccount: 'To connect a Google account via OAuth, enter your OAuth Client ID and Client Secret once.',
     oauthPromptRefreshToken: 'The access token has expired. To renew it via refresh_token, enter your OAuth Client ID and Client Secret once.',
-    oauthHintText: 'You can also provide AG_CREATIVE_OAUTH_CLIENT_ID and AG_CREATIVE_OAUTH_CLIENT_SECRET environment variables. The secret is never shown in plaintext in the UI.',
+    oauthHintText: 'You can also place a JSON file in AppData (Antigravity Creative/accounts-oauth.json) or set AG_CREATIVE_OAUTH_CLIENT_ID and AG_CREATIVE_OAUTH_CLIENT_SECRET.',
+    importCurrent: 'Import current session',
+    importingCurrent: 'Importing...',
+    importCurrentSuccess: (email) => `Imported active account ${email}.`,
     oauthClientIdLabel: 'OAuth Client ID',
     oauthClientIdPlaceholder: 'Google OAuth Client ID (Desktop app)',
     oauthClientSecretLabel: 'OAuth Client Secret',
@@ -241,6 +265,9 @@ const I18N = {
     oauthClearedToast: 'Local OAuth credentials removed.',
     oauthValidationClientId: 'Enter a valid OAuth Client ID (no spaces).',
     oauthValidationClientSecret: 'Enter a valid OAuth Client Secret (no spaces).',
+    oauthSaveError: 'Failed to save OAuth credentials.',
+    switchError: 'Failed to switch account.',
+    deleteError: 'Failed to delete account.',
     units: { days: 'd', hours: 'h', minutes: 'm' },
   },
 };
@@ -294,9 +321,6 @@ const ICONS = {
     '<circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/>' +
     '<circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/>' +
     '<path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg>',
-  key:
-    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
-    '<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>',
   rocket:
     '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
     '<path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/>' +
@@ -1085,17 +1109,6 @@ const SHADOW_CSS = `
   font-size: 13px;
 }
 
-.page-footer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--text-subtle);
-  padding-top: 4px;
-}
-
 /* ── Модальные окна и палитра темы ── */
 .modal-backdrop {
   position: absolute;
@@ -1309,29 +1322,7 @@ const SHADOW_CSS = `
   border-radius: 3px;
 }
 
-/* ── Настройка Google OAuth (кнопка статуса и модалка) ── */
-.oauth-config-btn {
-  position: relative;
-}
-
-.oauth-status-dot {
-  position: absolute;
-  top: 5px;
-  right: 5px;
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  border: 1px solid var(--bg-surface);
-}
-
-.oauth-status-dot.is-ok {
-  background: var(--green);
-}
-
-.oauth-status-dot.is-warn {
-  background: var(--amber);
-}
-
+/* ── Модалка настройки Google OAuth ── */
 .oauth-modal-card {
   max-width: 490px;
 }
@@ -1448,6 +1439,14 @@ const SHADOW_CSS = `
   gap: 8px;
 }
 
+.empty-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
 /* ── Уведомление (тост) и анимация вращения ── */
 .toast {
   position: absolute;
@@ -1497,9 +1496,29 @@ const SHADOW_CSS = `
 const escapeHtml = ctx.dom.escapeHtml;
 const initialSettings = ctx.settings.all();
 
+/**
+ * Приводит режим языка настройки к одному из допустимых значений (`auto`, `ru`, `en`).
+ */
+function normalizeLangMode(rawLang) {
+  if (rawLang === 'ru' || rawLang === 'en' || rawLang === 'auto') {
+    return rawLang;
+  }
+  return 'auto';
+}
+
+/**
+ * Считывает текущий язык интерфейса Antigravity через единый SDK ядра `ctx.i18n`.
+ */
+function readHostLocale() {
+  const detectedLocale = ctx.i18n?.getLocale?.() || ctx.state?.getLocale?.();
+  return detectedLocale === 'en' ? 'en' : 'ru';
+}
+
 // Состояние сохраняется между закрытием и повторным открытием вкладки Accounts
 const uiState = {
-  lang: initialSettings.lang === 'en' ? 'en' : 'ru',
+  langMode: normalizeLangMode(initialSettings.lang),
+  hostLocale: readHostLocale(),
+  customSidebarLabel: typeof initialSettings.sidebarLabel === 'string' ? initialSettings.sidebarLabel.trim() : '',
   isLoading: true,
   dashboard: null,
   searchQuery: '',
@@ -1513,6 +1532,7 @@ const uiState = {
   isRefreshingAll: false,
   isSilentRefreshInFlight: false,
   isLaunchingOAuth: false,
+  isImportingCurrent: false,
   refreshingAccountIds: new Set(),
   isSwitchingAccount: false,
   switchingAccountId: null,
@@ -1547,7 +1567,10 @@ let activeHostElement = null;
 let activeRootElement = null;
 let activeTickTimer = null;
 let activeAutoRefreshTimer = null;
-let activeReduxUnsubscribe = null;
+let backgroundReduxUnsubscribe = null;
+let backgroundReduxStore = null;
+let backgroundReduxDebounceTimer = null;
+let backgroundReduxAttachTimer = null;
 let lastReduxQuotaSignature = '';
 let lastSyncedReduxSignature = '';
 
@@ -1556,10 +1579,32 @@ let lastSyncedReduxSignature = '';
 // ============================================================================
 
 /**
- * Возвращает словарь строк для текущего выбранного языка интерфейса.
+ * Возвращает эффективный язык интерфейса (`ru` или `en`) с учётом режима `auto`.
+ */
+function getActiveLocale() {
+  if (uiState.langMode === 'ru' || uiState.langMode === 'en') {
+    return uiState.langMode;
+  }
+  return uiState.hostLocale === 'en' ? 'en' : 'ru';
+}
+
+/**
+ * Вычисляет подпись кнопки в сайдбаре: пользовательское название сохраняется,
+ * а пустое значение или стандартные `Accounts` / `Аккаунты` переводятся под активный язык.
+ */
+function resolveSidebarLabel(rawCustomLabel, activeLocale) {
+  const trimmed = String(rawCustomLabel || '').trim();
+  if (!trimmed || trimmed === DEFAULT_SIDEBAR_LABELS.en || trimmed === DEFAULT_SIDEBAR_LABELS.ru) {
+    return DEFAULT_SIDEBAR_LABELS[activeLocale === 'en' ? 'en' : 'ru'];
+  }
+  return trimmed;
+}
+
+/**
+ * Возвращает словарь строк для текущего активного языка интерфейса.
  */
 function getDictionary() {
-  return I18N[uiState.lang] || I18N.ru;
+  return I18N[getActiveLocale()] || I18N.ru;
 }
 
 /**
@@ -1633,7 +1678,7 @@ function formatDateTime(timestampMs) {
   }
 
   try {
-    const locale = uiState.lang === 'ru' ? 'ru-RU' : 'en-US';
+    const locale = getActiveLocale() === 'ru' ? 'ru-RU' : 'en-US';
     const shouldShowSeconds = Boolean(uiState.isAutoRefreshEnabled && uiState.autoRefreshSeconds < 60);
     return new Intl.DateTimeFormat(locale, {
       day: '2-digit',
@@ -1783,29 +1828,47 @@ function readReduxBucketPercentage(bucket) {
   }
 
   const clampPct = (rawPct) => Math.max(0, Math.min(100, Math.round(rawPct)));
+  const parseNumeric = (rawValue) => {
+    if (typeof rawValue === 'number') {
+      return rawValue;
+    }
+    if (typeof rawValue === 'string') {
+      const normalized = rawValue.trim().replace(',', '.').replace(/%$/, '');
+      if (normalized) {
+        return Number(normalized);
+      }
+    }
+    return Number.NaN;
+  };
 
   if (bucket.remaining && typeof bucket.remaining === 'object') {
     const remainingCase = String(bucket.remaining.case || '');
-    const remainingValue = Number(bucket.remaining.value);
+    const rawRemainingValue = bucket.remaining.value;
+    const isExplicitPercent = typeof rawRemainingValue === 'string' && rawRemainingValue.includes('%');
+    const remainingValue = parseNumeric(rawRemainingValue);
     if (Number.isFinite(remainingValue)) {
+      if (isExplicitPercent || /percent|pct/i.test(remainingCase)) return clampPct(remainingValue);
       if (/fraction/i.test(remainingCase)) return clampPct(remainingValue * 100);
-      if (/percent|pct/i.test(remainingCase)) return clampPct(remainingValue);
       if (remainingValue >= 0 && remainingValue <= 1) return clampPct(remainingValue * 100);
       if (remainingValue > 1 && remainingValue <= 100) return clampPct(remainingValue);
     }
   }
 
-  if (typeof bucket.remainingFraction === 'number' && Number.isFinite(bucket.remainingFraction)) {
-    return clampPct(bucket.remainingFraction * 100);
+  const remainingFraction = parseNumeric(bucket.remainingFraction);
+  if (Number.isFinite(remainingFraction)) {
+    return clampPct(remainingFraction * 100);
   }
-  if (typeof bucket.remainingPercentage === 'number' && Number.isFinite(bucket.remainingPercentage)) {
-    return clampPct(bucket.remainingPercentage);
+  const remainingPercentage = parseNumeric(bucket.remainingPercentage);
+  if (Number.isFinite(remainingPercentage)) {
+    return clampPct(remainingPercentage);
   }
-  if (typeof bucket.remainingPct === 'number' && Number.isFinite(bucket.remainingPct)) {
-    return clampPct(bucket.remainingPct);
+  const remainingPct = parseNumeric(bucket.remainingPct);
+  if (Number.isFinite(remainingPct)) {
+    return clampPct(remainingPct);
   }
-  if (typeof bucket.usedFraction === 'number' && Number.isFinite(bucket.usedFraction)) {
-    return clampPct((1 - bucket.usedFraction) * 100);
+  const usedFraction = parseNumeric(bucket.usedFraction);
+  if (Number.isFinite(usedFraction)) {
+    return clampPct((1 - usedFraction) * 100);
   }
 
   return null;
@@ -1911,12 +1974,29 @@ async function persistUiPreferences() {
   try {
     await ctx.rpc.call('savePreferences', {
       preset: uiState.themePreset,
-      lang: uiState.lang,
+      lang: uiState.langMode,
       custom: { ...uiState.themeCustom },
     });
   } catch {
     // Потеря некритичной записи настроек UI не должна показывать ошибку пользователю
   }
+}
+
+/**
+ * Разлепляет стыки латиницы, кириллицы, цифр и camelCase перед сопоставлением текстовых меток.
+ */
+function normalizeDescriptorForMatching(rawText) {
+  return String(rawText || '')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/([а-яё])([А-ЯЁ])/g, '$1 $2')
+    .replace(/([A-Za-z])([А-Яа-яЁё])/g, '$1 $2')
+    .replace(/([А-Яа-яЁё])([A-Za-z])/g, '$1 $2')
+    .replace(/([A-Za-zА-Яа-яЁё])(\d)/g, '$1 $2')
+    .replace(/(\d)([A-Za-zА-Яа-яЁё])/g, '$1 $2')
+    .replace(/[_:/-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
 }
 
 /**
@@ -1933,17 +2013,25 @@ function resolveReduxGroupFamily(groupName) {
 }
 
 /**
- * Классифицирует бакет Redux в слот `fiveHour` или `weekly` по имени или времени до сброса.
+ * Классифицирует бакет Redux в слот `fiveHour` или `weekly` по EN/RU-описанию или времени до сброса.
  */
 function resolveReduxBucketSlot(bucket, resetAtMs, nowMs) {
-  const descriptor = String(
-    bucket.window || bucket.refreshWindowLabel || bucket.bucketId || bucket.id || bucket.displayName || bucket.name || ''
-  ).toLowerCase();
+  const rawDescriptor = [
+    bucket.window,
+    bucket.refreshWindowLabel,
+    bucket.bucketId,
+    bucket.id,
+    bucket.displayName,
+    bucket.name,
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const descriptor = normalizeDescriptorForMatching(rawDescriptor);
 
-  if (/5h|5\s*hour|five|short|session/i.test(descriptor)) {
+  if (REDUX_FIVE_HOUR_SLOT_PATTERN.test(descriptor)) {
     return 'fiveHour';
   }
-  if (/week|7d|7\s*day|monthly/i.test(descriptor)) {
+  if (REDUX_WEEKLY_SLOT_PATTERN.test(descriptor)) {
     return 'weekly';
   }
   if (resetAtMs && resetAtMs > nowMs) {
@@ -1959,8 +2047,108 @@ function resolveReduxBucketSlot(bucket, resetAtMs, nowMs) {
 }
 
 /**
- * Извлекает самый свежий снимок 5h/7d квот активного аккаунта из RTK Query кэша
- * Antigravity (`reduxState.modelQuotaApi.queries`).
+ * Формирует детерминированную сигнатуру снимка квот для дедупликации перерисовок и RPC-синхронизации.
+ */
+function buildQuotaSignature(email, windows) {
+  return [
+    email,
+    windows.gemini.fiveHour?.percentage ?? '-',
+    windows.gemini.fiveHour?.resetAtMs ?? '-',
+    windows.gemini.weekly?.percentage ?? '-',
+    windows.gemini.weekly?.resetAtMs ?? '-',
+    windows.claude.fiveHour?.percentage ?? '-',
+    windows.claude.fiveHour?.resetAtMs ?? '-',
+    windows.claude.weekly?.percentage ?? '-',
+    windows.claude.weekly?.resetAtMs ?? '-',
+  ].join('|');
+}
+
+/**
+ * Читает резервный непросроченный снимок из localStorage Quota Dock для того же email,
+ * если RTK Query `modelQuotaApi` в Redux ещё не успел гидратироваться после старта окна.
+ */
+function readQuotaDockCachedSnapshot(activeEmail, nowMs) {
+  if (!activeEmail || typeof localStorage === 'undefined') {
+    return null;
+  }
+
+  try {
+    const rawJson = localStorage.getItem(QUOTA_DOCK_SNAPSHOT_KEY);
+    if (!rawJson) {
+      return null;
+    }
+    const parsed = JSON.parse(rawJson);
+    if (!parsed || String(parsed.accountKey || '').trim().toLowerCase() !== activeEmail) {
+      return null;
+    }
+    if (!parsed.savedAt || nowMs - parsed.savedAt > QUOTA_DOCK_SNAPSHOT_MAX_AGE_MS) {
+      return null;
+    }
+    if (!Array.isArray(parsed.groups) || parsed.groups.length === 0) {
+      return null;
+    }
+
+    const observedAtMs = Number(parsed.updatedAt || parsed.savedAt || nowMs);
+    const windows = {
+      gemini: { fiveHour: null, weekly: null },
+      claude: { fiveHour: null, weekly: null },
+    };
+    let hasAnyBucket = false;
+
+    const toCachedWindow = (rawBucket) => {
+      if (!rawBucket || typeof rawBucket.remainingPct !== 'number' || !Number.isFinite(rawBucket.remainingPct)) {
+        return null;
+      }
+      const resetAtMs = rawBucket.resetSeconds > 0 ? Math.round(rawBucket.resetSeconds * 1_000) : null;
+      if (resetAtMs && resetAtMs <= nowMs) {
+        return null;
+      }
+      return {
+        percentage: Math.max(0, Math.min(100, Math.round(rawBucket.remainingPct))),
+        resetAtMs,
+        observedAtMs,
+        source: 'redux',
+        expired: false,
+      };
+    };
+
+    for (const group of parsed.groups) {
+      const family = resolveReduxGroupFamily(String(group?.groupName || ''));
+      if (!family) {
+        continue;
+      }
+      const fiveHourWindow = toCachedWindow(group.b5h);
+      const weeklyWindow = toCachedWindow(group.bWeek);
+      if (fiveHourWindow) {
+        windows[family].fiveHour = fiveHourWindow;
+        hasAnyBucket = true;
+      }
+      if (weeklyWindow) {
+        windows[family].weekly = weeklyWindow;
+        hasAnyBucket = true;
+      }
+    }
+
+    if (!hasAnyBucket) {
+      return null;
+    }
+
+    return {
+      email: activeEmail,
+      windows,
+      observedAtMs,
+      signature: buildQuotaSignature(activeEmail, windows),
+      isFromLocalCache: true,
+    };
+  } catch {
+    // Повреждённый или недоступный localStorage безопасно игнорируем
+    return null;
+  }
+}
+
+/**
+ * Извлекает самый свежий снимок 5ч/7д квот активного аккаунта из RTK Query кэша
+ * Antigravity (`reduxState.modelQuotaApi.queries`) с резервным чтением кэша Quota Dock.
  */
 function readLiveReduxAccountQuota() {
   try {
@@ -1973,40 +2161,38 @@ function readLiveReduxAccountQuota() {
     const activeEmail = String(
       userStatus?.email || userStatus?.userEmail || userStatus?.accountEmail || ''
     ).trim().toLowerCase();
+    const nowMs = Date.now();
 
     const quotaQueries = reduxState.modelQuotaApi?.queries;
-    if (!quotaQueries || typeof quotaQueries !== 'object') {
-      return null;
-    }
-
     let latestGroups = null;
     let latestFulfilledMs = -1;
-    for (const [queryKey, queryEntry] of Object.entries(quotaQueries)) {
-      if (!queryEntry || typeof queryEntry !== 'object') {
-        continue;
-      }
-      const isQuotaEndpoint = queryEntry.endpointName
-        ? queryEntry.endpointName === 'getModelQuota'
-        : queryKey === 'all' || queryKey.startsWith('getModelQuota(');
-      if (!isQuotaEndpoint || queryEntry.status === 'rejected' || queryEntry.status === 'uninitialized') {
-        continue;
-      }
-      const candidateGroups = queryEntry.data?.response?.groups || queryEntry.data?.groups;
-      if (!Array.isArray(candidateGroups) || candidateGroups.length === 0) {
-        continue;
-      }
-      const fulfilledMs = Number(queryEntry.fulfilledTimeStamp || 0);
-      if (fulfilledMs > latestFulfilledMs) {
-        latestGroups = candidateGroups;
-        latestFulfilledMs = fulfilledMs;
+    if (quotaQueries && typeof quotaQueries === 'object') {
+      for (const [queryKey, queryEntry] of Object.entries(quotaQueries)) {
+        if (!queryEntry || typeof queryEntry !== 'object') {
+          continue;
+        }
+        const isQuotaEndpoint = queryEntry.endpointName
+          ? queryEntry.endpointName === 'getModelQuota'
+          : queryKey === 'all' || queryKey.startsWith('getModelQuota(');
+        if (!isQuotaEndpoint || queryEntry.status === 'rejected' || queryEntry.status === 'uninitialized') {
+          continue;
+        }
+        const candidateGroups = queryEntry.data?.response?.groups || queryEntry.data?.groups;
+        if (!Array.isArray(candidateGroups) || candidateGroups.length === 0) {
+          continue;
+        }
+        const fulfilledMs = Number(queryEntry.fulfilledTimeStamp || 0);
+        if (fulfilledMs > latestFulfilledMs) {
+          latestGroups = candidateGroups;
+          latestFulfilledMs = fulfilledMs;
+        }
       }
     }
 
     if (!latestGroups) {
-      return null;
+      return readQuotaDockCachedSnapshot(activeEmail, nowMs);
     }
 
-    const nowMs = Date.now();
     const observedAtMs = latestFulfilledMs > 0 ? latestFulfilledMs : nowMs;
     const windows = {
       gemini: { fiveHour: null, weekly: null },
@@ -2038,6 +2224,7 @@ function readLiveReduxAccountQuota() {
           percentage,
           resetAtMs: resetAtMs || null,
           observedAtMs,
+          source: 'redux',
           expired: Boolean(resetAtMs && resetAtMs <= nowMs),
         };
         hasAnyBucket = true;
@@ -2045,26 +2232,78 @@ function readLiveReduxAccountQuota() {
     }
 
     if (!hasAnyBucket) {
-      return null;
+      return readQuotaDockCachedSnapshot(activeEmail, nowMs);
     }
 
-    const signature = [
-      activeEmail,
-      windows.gemini.fiveHour?.percentage ?? '-',
-      windows.gemini.fiveHour?.resetAtMs ?? '-',
-      windows.gemini.weekly?.percentage ?? '-',
-      windows.gemini.weekly?.resetAtMs ?? '-',
-      windows.claude.fiveHour?.percentage ?? '-',
-      windows.claude.fiveHour?.resetAtMs ?? '-',
-      windows.claude.weekly?.percentage ?? '-',
-      windows.claude.weekly?.resetAtMs ?? '-',
-    ].join('|');
-
-    return { email: activeEmail, windows, observedAtMs, signature };
+    return {
+      email: activeEmail,
+      windows,
+      observedAtMs,
+      signature: buildQuotaSignature(activeEmail, windows),
+      isFromLocalCache: false,
+    };
   } catch {
     // Структура Redux Antigravity может временно отсутствовать при переходе между экранами
     return null;
   }
+}
+
+/**
+ * Отправляет актуальные 5ч/7д квоты активного аккаунта из Redux на диск через `syncCurrentQuota`.
+ */
+function persistLiveReduxQuota(liveQuota, fallbackEmail = '') {
+  const targetEmail = String(liveQuota?.email || fallbackEmail || '').trim().toLowerCase();
+  if (!liveQuota || !targetEmail || liveQuota.isFromLocalCache) {
+    return;
+  }
+
+  const syncKey = `${targetEmail}|${liveQuota.signature}`;
+  if (syncKey === lastSyncedReduxSignature) {
+    return;
+  }
+  lastSyncedReduxSignature = syncKey;
+
+  void ctx.rpc
+    .call('syncCurrentQuota', {
+      email: targetEmail,
+      windows: liveQuota.windows,
+      observedAtMs: liveQuota.observedAtMs,
+    })
+    .catch(() => {
+      // При ошибке сбрасываем маркер, чтобы следующая попытка синхронизации повторила сохранение
+      if (lastSyncedReduxSignature === syncKey) {
+        lastSyncedReduxSignature = '';
+      }
+    });
+}
+
+/**
+ * Решает, должен ли живой бакет из Redux `modelQuotaApi` заменить текущее окно карточки.
+ * Сравнивает актуальность `observedAtMs`, чтобы свежие данные из Redux после сообщения в чате
+ * и свежий ответ `retrieveUserQuotaSummary` (`api-summary`) после ручного «Обновить» не перетирали друг друга.
+ */
+function shouldOverlayReduxBucket(family, slot, currentWindow, liveWindow, liveQuota) {
+  if (!liveWindow || liveWindow.expired) {
+    return false;
+  }
+  if (!currentWindow || currentWindow.inferred) {
+    return true;
+  }
+
+  const isAuthoritativeCurrent = currentWindow.source === 'redux' || currentWindow.source === 'api-summary';
+  if (liveQuota.isFromLocalCache) {
+    return family === 'gemini' && slot === 'weekly' && !isAuthoritativeCurrent;
+  }
+
+  if (family === 'gemini' && slot === 'weekly' && !isAuthoritativeCurrent) {
+    return true;
+  }
+
+  if (!currentWindow.observedAtMs || !liveQuota.observedAtMs) {
+    return true;
+  }
+
+  return liveQuota.observedAtMs >= currentWindow.observedAtMs - REDUX_FRESHNESS_TOLERANCE_MS;
 }
 
 /**
@@ -2098,41 +2337,24 @@ function applyLiveReduxOverlay({ shouldPersist = false } = {}) {
     };
   }
 
-  // Не позволяем устаревшему кэшу Redux перезаписывать более свежий ответ бэкенда после сброса
-  const isReduxFreshEnough =
-    !matchedAccount.updatedAtMs ||
-    !liveQuota.observedAtMs ||
-    liveQuota.observedAtMs >= matchedAccount.updatedAtMs - REDUX_FRESHNESS_TOLERANCE_MS;
-
   let hasChanged = false;
   for (const family of ['gemini', 'claude']) {
     if (!matchedAccount.windows[family]) {
       matchedAccount.windows[family] = { fiveHour: null, weekly: null };
     }
-    const currentFiveHour = matchedAccount.windows[family].fiveHour;
     for (const slot of ['fiveHour', 'weekly']) {
       const liveWindow = liveQuota.windows[family][slot];
-      if (!liveWindow || liveWindow.expired) {
-        continue;
-      }
       const currentWindow = matchedAccount.windows[family][slot];
-      if (currentWindow && !currentWindow.inferred && !isReduxFreshEnough) {
+      if (!shouldOverlayReduxBucket(family, slot, currentWindow, liveWindow, liveQuota)) {
         continue;
       }
-      const isStaleWeeklyContradiction =
-        slot === 'weekly' &&
-        !isReduxFreshEnough &&
-        currentFiveHour &&
-        !currentFiveHour.inferred &&
-        liveWindow.percentage < currentFiveHour.percentage;
-      if (isStaleWeeklyContradiction) {
-        continue;
-      }
+
       const isDifferent =
         !currentWindow ||
         currentWindow.inferred ||
         currentWindow.percentage !== liveWindow.percentage ||
-        currentWindow.resetAtMs !== liveWindow.resetAtMs;
+        currentWindow.resetAtMs !== liveWindow.resetAtMs ||
+        currentWindow.source !== liveWindow.source;
       if (isDifferent) {
         matchedAccount.windows[family][slot] = { ...liveWindow };
         hasChanged = true;
@@ -2145,17 +2367,8 @@ function applyLiveReduxOverlay({ shouldPersist = false } = {}) {
   }
 
   lastReduxQuotaSignature = liveQuota.signature;
-  if (shouldPersist && isReduxFreshEnough && liveQuota.email && liveQuota.signature !== lastSyncedReduxSignature) {
-    lastSyncedReduxSignature = liveQuota.signature;
-    void ctx.rpc
-      .call('syncCurrentQuota', {
-        email: liveQuota.email,
-        windows: liveQuota.windows,
-        observedAtMs: liveQuota.observedAtMs,
-      })
-      .catch(() => {
-        // Ошибка фоновой синхронизации Redux-снимка не критична и повторится при следующем обновлении
-      });
+  if (shouldPersist) {
+    persistLiveReduxQuota(liveQuota, matchedAccount.email);
   }
 
   return hasChanged;
@@ -2361,7 +2574,7 @@ async function handleSaveOAuthConfig() {
     }
 
     if (!response?.ok) {
-      uiState.oauthModalError = response?.error || 'Failed to save OAuth credentials';
+      uiState.oauthModalError = response?.error || dictionary.oauthSaveError;
       return;
     }
 
@@ -2424,6 +2637,37 @@ async function handleClearOAuthConfig() {
 }
 
 /**
+ * Импортирует текущую активную сессию Antigravity из системного хранилища ОС.
+ */
+async function handleImportCurrentAccount() {
+  if (uiState.isImportingCurrent) {
+    return;
+  }
+
+  uiState.isImportingCurrent = true;
+  uiState.errorBanner = null;
+  renderDashboard();
+
+  try {
+    const response = await ctx.rpc.call('importCurrentAccount', {});
+    if (response?.state) {
+      ingestDashboard(response.state);
+    }
+
+    if (response?.ok) {
+      showToast(getDictionary().importCurrentSuccess(response.email || ''), 'ok');
+    } else if (response?.error) {
+      uiState.errorBanner = response.error;
+    }
+  } catch (error) {
+    uiState.errorBanner = error?.message || String(error);
+  } finally {
+    uiState.isImportingCurrent = false;
+    renderDashboard();
+  }
+}
+
+/**
  * Запускает Google OAuth и начинает фоновый опрос бэкенда до появления нового аккаунта.
  * Если локальные OAuth-ключи ещё не заданы, открывает одноразовый диалог настройки.
  */
@@ -2439,7 +2683,7 @@ async function handleAddOAuth() {
   renderDashboard();
 
   try {
-    const response = await ctx.rpc.call('startOAuth', {});
+    const response = await ctx.rpc.call('startOAuth', { lang: getActiveLocale() });
     if (response?.state) {
       ingestDashboard(response.state);
     }
@@ -2590,7 +2834,7 @@ async function performAccountSwitch(targetAccount, shouldRestartAfterSwitch) {
         },
       });
     } else {
-      uiState.errorBanner = response?.error || 'Failed to switch account';
+      uiState.errorBanner = response?.error || getDictionary().switchError;
       uiState.switchModalAccount = null;
     }
   } catch (error) {
@@ -2636,7 +2880,7 @@ async function handleConfirmDelete() {
       uiState.deleteModalAccount = null;
       showToast(getDictionary().deleteSuccess(response.email || targetAccount.email), 'ok');
     } else {
-      uiState.errorBanner = response?.error || 'Failed to delete account';
+      uiState.errorBanner = response?.error || getDictionary().deleteError;
       uiState.deleteModalAccount = null;
     }
   } catch (error) {
@@ -2861,7 +3105,7 @@ function renderSwitchModal() {
         <p class="modal-sub">${escapeHtml(dictionary.modalSub)}</p>
         <div class="modal-target">
           <strong>${escapeHtml(account.email)}</strong>
-          <span>Gemini: 5h ${geminiFiveHourPct}% · ${escapeHtml(dictionary.weekly)} ${geminiWeeklyPct}% &nbsp;|&nbsp; Claude: 5h ${claudeFiveHourPct}% · ${escapeHtml(dictionary.weekly)} ${claudeWeeklyPct}%</span>
+          <span>Gemini: ${escapeHtml(dictionary.fiveHour)} ${geminiFiveHourPct}% · ${escapeHtml(dictionary.weekly)} ${geminiWeeklyPct}% &nbsp;|&nbsp; Claude: ${escapeHtml(dictionary.fiveHour)} ${claudeFiveHourPct}% · ${escapeHtml(dictionary.weekly)} ${claudeWeeklyPct}%</span>
         </div>
         <label class="checkbox-row">
           <input type="checkbox" id="switch-restart-checkbox" ${uiState.isModalRestartChecked ? 'checked' : ''} />
@@ -3005,7 +3249,12 @@ function renderOAuthModal() {
   const statusClass = config.configured ? 'is-ok' : 'is-warn';
   let statusText = dictionary.oauthStatusNotConfigured;
   if (config.configured) {
-    const sourceLabel = config.source === 'env' ? dictionary.oauthSourceEnv : dictionary.oauthSourceStore;
+    let sourceLabel = dictionary.oauthSourceStore;
+    if (config.source === 'env') {
+      sourceLabel = dictionary.oauthSourceEnv;
+    } else if (config.source === 'appdata') {
+      sourceLabel = dictionary.oauthSourceAppData;
+    }
     statusText = `${dictionary.oauthStatusConfigured} (${sourceLabel})`;
   }
 
@@ -3111,11 +3360,7 @@ function renderOAuthModal() {
  */
 function renderTopBar(dictionary, totalAccounts) {
   const refreshLabel = uiState.isRefreshingAll ? dictionary.refreshing : dictionary.refreshAll;
-  const langToggleLabel = uiState.lang === 'ru' ? 'EN' : 'RU';
-  const isOAuthConfigured = Boolean(uiState.oauthConfig?.configured);
-  const oauthTooltip = `${dictionary.oauthSettingsBtn}: ${
-    isOAuthConfigured ? dictionary.oauthStatusConfigured : dictionary.oauthStatusNotConfigured
-  }`;
+  const langToggleLabel = getActiveLocale() === 'ru' ? 'EN' : 'RU';
 
   return `
     <header class="topbar">
@@ -3132,10 +3377,6 @@ function renderTopBar(dictionary, totalAccounts) {
         </button>
         <button class="btn btn-primary" data-action="add-oauth" ${uiState.isLaunchingOAuth ? 'disabled' : ''}>
           ${ICONS.plus}<span>${escapeHtml(dictionary.addAccount)}</span>
-        </button>
-        <button class="btn btn-icon oauth-config-btn ${uiState.isOAuthModalOpen ? 'active' : ''}" data-action="open-oauth-settings" title="${escapeHtml(oauthTooltip)}">
-          ${ICONS.key}
-          ${uiState.oauthConfig ? `<span class="oauth-status-dot ${isOAuthConfigured ? 'is-ok' : 'is-warn'}"></span>` : ''}
         </button>
         <button class="btn btn-icon ${uiState.isThemeModalOpen ? 'active' : ''}" data-action="open-theme" title="${escapeHtml(dictionary.themeBtn)}">
           ${ICONS.palette}
@@ -3235,11 +3476,19 @@ function renderDashboardBody(dictionary, dashboard, totalAccounts, visibleAccoun
   }
 
   if (totalAccounts === 0) {
+    const importLabel = uiState.isImportingCurrent ? dictionary.importingCurrent : dictionary.importCurrent;
     return `
       <div class="empty-state">
         <h3>${escapeHtml(dictionary.emptyTitle)}</h3>
         <p>${escapeHtml(dictionary.emptyDesc)}</p>
-        <button class="btn btn-primary" data-action="add-oauth">${ICONS.plus}<span>${escapeHtml(dictionary.addAccount)}</span></button>
+        <div class="empty-actions">
+          <button class="btn btn-primary" data-action="add-oauth" ${uiState.isLaunchingOAuth ? 'disabled' : ''}>
+            ${ICONS.plus}<span>${escapeHtml(dictionary.addAccount)}</span>
+          </button>
+          <button class="btn" data-action="import-current" ${uiState.isImportingCurrent ? 'disabled' : ''}>
+            ${ICONS.refresh}<span>${escapeHtml(importLabel)}</span>
+          </button>
+        </div>
       </div>
     `;
   }
@@ -3367,9 +3616,6 @@ function renderDashboard() {
   const toastHtml = uiState.toast
     ? `<div class="toast ${uiState.toast.kind}">${escapeHtml(uiState.toast.message)}</div>`
     : '';
-  const footerHtml = dashboard
-    ? `<footer class="page-footer"><span>${escapeHtml(dictionary.showing(visibleAccounts.length, totalAccounts))}</span></footer>`
-    : '';
 
   activeRootElement.innerHTML = `
     <div class="page-scroll">
@@ -3378,7 +3624,6 @@ function renderDashboard() {
         ${renderBanners(dictionary, dashboard, isConnected)}
         ${renderToolbar(dictionary, totalAccounts)}
         ${renderDashboardBody(dictionary, dashboard, totalAccounts, visibleAccounts, nowMs)}
-        ${footerHtml}
       </div>
     </div>
     ${renderSwitchModal()}
@@ -3400,9 +3645,11 @@ function renderDashboard() {
  */
 function handleThemeAndLanguageAction(action, targetElement, event) {
   if (action === 'toggle-lang') {
-    uiState.lang = uiState.lang === 'ru' ? 'en' : 'ru';
+    const nextLang = getActiveLocale() === 'ru' ? 'en' : 'ru';
+    uiState.langMode = nextLang;
+    pageHandle.update?.({ label: resolveSidebarLabel(uiState.customSidebarLabel, getActiveLocale()) });
     renderDashboard();
-    void ctx.settings.set('lang', uiState.lang).catch(() => {
+    void ctx.settings.set('lang', uiState.langMode).catch(() => {
       // Настройка языка сохранится локально в ui-preferences.json даже при ошибке хоста
     });
     void persistUiPreferences();
@@ -3551,6 +3798,8 @@ function handleActionClick(event) {
 
   if (action === 'add-oauth') {
     void handleAddOAuth();
+  } else if (action === 'import-current') {
+    void handleImportCurrentAccount();
   } else if (action === 'refresh-all') {
     void handleRefreshQuota('all');
   } else if (action === 'refresh-one' && accountId) {
@@ -3584,20 +3833,11 @@ function handleActionClick(event) {
 }
 
 /**
- * Останавливает все таймеры и подписки страницы при закрытии вкладки или выгрузке мода.
+ * Останавливает все таймеры страницы при закрытии вкладки Accounts.
  */
 function cleanupPageTimersAndSubscriptions() {
   stopOAuthWatch();
   stopAutoRefreshTimer();
-
-  if (activeReduxUnsubscribe) {
-    try {
-      activeReduxUnsubscribe();
-    } catch {
-      // Игнорируем ошибку отписки при уже пересозданном Redux-сторе
-    }
-    activeReduxUnsubscribe = null;
-  }
 
   if (activeTickTimer) {
     clearInterval(activeTickTimer);
@@ -3611,34 +3851,109 @@ function cleanupPageTimersAndSubscriptions() {
 }
 
 /**
- * Подписывается на Redux-стор Antigravity для мгновенного отображения свежих квот активного аккаунта.
+ * Останавливает фоновую подписку на Redux при выгрузке или hot-reload мода.
  */
-function subscribeToReduxQuotaUpdates() {
+function cleanupBackgroundReduxSync() {
+  if (backgroundReduxDebounceTimer) {
+    clearTimeout(backgroundReduxDebounceTimer);
+    backgroundReduxDebounceTimer = null;
+  }
+  if (backgroundReduxAttachTimer) {
+    clearInterval(backgroundReduxAttachTimer);
+    backgroundReduxAttachTimer = null;
+  }
+  if (backgroundReduxUnsubscribe) {
+    try {
+      backgroundReduxUnsubscribe();
+    } catch {
+      // Игнорируем ошибку отписки при уже пересозданном Redux-сторе
+    }
+    backgroundReduxUnsubscribe = null;
+  }
+  backgroundReduxStore = null;
+}
+
+/**
+ * Обрабатывает обновление квот из Redux: сохраняет реальные 5ч/7д значения на диск даже
+ * когда вкладка Accounts закрыта, а если открыта — сразу обновляет карточки.
+ */
+function handleReduxQuotaChange() {
+  if (document.hidden) {
+    return;
+  }
+
+  const liveQuota = readLiveReduxAccountQuota();
+  if (!liveQuota || liveQuota.signature === lastReduxQuotaSignature) {
+    return;
+  }
+
+  if (activeRootElement && uiState.dashboard) {
+    const hasChanged = applyLiveReduxOverlay({ shouldPersist: true });
+    if (hasChanged && !isUserInteractingWithOverlayOrSearch()) {
+      renderDashboard();
+    }
+    return;
+  }
+
+  lastReduxQuotaSignature = liveQuota.signature;
+  persistLiveReduxQuota(liveQuota);
+}
+
+/**
+ * Подключает фонового слушателя к Redux-стору Antigravity (работает постоянно,
+ * пока активен мод, чтобы реальные недельные квоты активного аккаунта сохранялись
+ * на диск даже во время обычного общения в чате).
+ */
+function ensureBackgroundReduxSubscription() {
   try {
     const reduxStore = ctx.state.findReduxStore?.();
     if (typeof reduxStore?.subscribe !== 'function') {
-      return;
+      return false;
     }
 
-    activeReduxUnsubscribe = reduxStore.subscribe(() => {
-      if (document.hidden || !activeRootElement || !uiState.dashboard) {
+    if (backgroundReduxStore === reduxStore && backgroundReduxUnsubscribe) {
+      return true;
+    }
+
+    if (backgroundReduxUnsubscribe) {
+      try {
+        backgroundReduxUnsubscribe();
+      } catch {
+        // Старый Redux-стор мог быть уже размонтирован
+      }
+      backgroundReduxUnsubscribe = null;
+    }
+
+    backgroundReduxStore = reduxStore;
+    backgroundReduxUnsubscribe = reduxStore.subscribe(() => {
+      if (backgroundReduxDebounceTimer) {
         return;
       }
-      const liveQuota = readLiveReduxAccountQuota();
-      if (!liveQuota || liveQuota.signature === lastReduxQuotaSignature) {
-        return;
-      }
-      const hasChanged = applyLiveReduxOverlay({ shouldPersist: true });
-      if (hasChanged && !isUserInteractingWithOverlayOrSearch()) {
-        renderDashboard();
-      }
+      backgroundReduxDebounceTimer = setTimeout(() => {
+        backgroundReduxDebounceTimer = null;
+        handleReduxQuotaChange();
+      }, REDUX_SYNC_DEBOUNCE_MS);
     });
+
+    // Сразу захватываем уже загруженный снимок квот при старте мода
+    handleReduxQuotaChange();
+    return true;
   } catch {
-    // Если Redux-стор недоступен, мод продолжит работать через Node RPC
+    // Если Redux-стор ещё не смонтирован, повторим подключение чуть позже
+    return false;
   }
 }
 
-const initialSidebarLabel = String(initialSettings.sidebarLabel || 'Accounts').trim() || 'Accounts';
+const initialSidebarLabel = resolveSidebarLabel(uiState.customSidebarLabel, getActiveLocale());
+
+if (!ensureBackgroundReduxSubscription()) {
+  backgroundReduxAttachTimer = setInterval(() => {
+    if (ensureBackgroundReduxSubscription() && backgroundReduxAttachTimer) {
+      clearInterval(backgroundReduxAttachTimer);
+      backgroundReduxAttachTimer = null;
+    }
+  }, REDUX_ATTACH_RETRY_MS);
+}
 
 const pageHandle = ctx.slots.registerSidebarPage({
   id: 'accounts',
@@ -3665,7 +3980,7 @@ const pageHandle = ctx.slots.registerSidebarPage({
     renderDashboard();
     void reloadDashboard();
     syncAutoRefreshTimer();
-    subscribeToReduxQuotaUpdates();
+    ensureBackgroundReduxSubscription();
 
     activeTickTimer = setInterval(() => {
       if (document.hidden || !uiState.dashboard || isUserInteractingWithOverlayOrSearch()) {
@@ -3685,13 +4000,19 @@ const pageHandle = ctx.slots.registerSidebarPage({
   },
 });
 
+ctx.i18n?.onChange?.((nextLocale) => {
+  uiState.hostLocale = nextLocale === 'en' ? 'en' : 'ru';
+  pageHandle.update?.({ label: resolveSidebarLabel(uiState.customSidebarLabel, getActiveLocale()) });
+  renderDashboard();
+});
+
 ctx.settings.onChange((nextSettings) => {
-  if (nextSettings.lang === 'ru' || nextSettings.lang === 'en') {
-    uiState.lang = nextSettings.lang;
+  uiState.langMode = normalizeLangMode(nextSettings.lang);
+  if (typeof nextSettings.sidebarLabel === 'string') {
+    uiState.customSidebarLabel = nextSettings.sidebarLabel.trim();
   }
-  if (typeof nextSettings.sidebarLabel === 'string' && nextSettings.sidebarLabel.trim()) {
-    pageHandle.update?.({ label: nextSettings.sidebarLabel.trim() });
-  }
+  pageHandle.update?.({ label: resolveSidebarLabel(uiState.customSidebarLabel, getActiveLocale()) });
+
   if (nextSettings.defaultSort) {
     uiState.sortBy = nextSettings.defaultSort;
   }
@@ -3728,4 +4049,5 @@ ctx.settings.onAction('configureOAuth', () => {
 
 ctx.onDispose(() => {
   cleanupPageTimersAndSubscriptions();
+  cleanupBackgroundReduxSync();
 });
