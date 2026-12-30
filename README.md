@@ -1,8 +1,8 @@
 **Русский** | [English](./README.en.md)
 
-# Antigravity Creative — Официальные моды
+# Antigravity Creative — Моды
 
-Коллекция модов для **[Antigravity Creative](https://github.com/C-like-900/Antigravity-creative)** — менеджера модов и тем для Google Antigravity.
+Подборка модов, которые я написал для себя под **[Antigravity Creative](https://github.com/C-like-900/Antigravity-creative)** и выложил в открытый доступ для всех.
 
 Любой из этих модов можно установить в один клик прямо внутри приложения: **Настройки → Creative Mods → `+ Добавить мод`**.
 
