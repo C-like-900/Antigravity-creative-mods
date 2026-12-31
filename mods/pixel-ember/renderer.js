@@ -37,12 +37,21 @@ const OVERLAY_SCAN_INTERVAL_MS = 1200;
 const TURN_RAIL_SYNC_INTERVAL_MS = 1200;
 const ROW_FADEOUT_DURATION_MS = 1450;
 const MODEL_CLICK_SYNC_DELAY_MS = 90;
+const PENDING_LAUNCH_TTL_MS = 4000;
+const ACTIVE_CHAT_FALLBACK_KEY = '__active_chat__';
+const HOME_CONVERSATION_KEY = '__home__';
 
 const VIEW_TRANSITION_WAIT_TIMEOUT_MS = 850;
 const VIEW_TRANSITION_MIN_WAIT_MS = 32;
 const VIEW_TRANSITION_FALLBACK_READY_MS = 210;
+const VIEW_TRANSITION_TAB_FALLBACK_READY_MS = 260;
 const VIEW_TRANSITION_POLL_INTERVAL_MS = 16;
 const VIEW_TRANSITION_STABLE_FRAMES_REQUIRED = 2;
+
+const SIDEBAR_SETTINGS_LABEL_RE = /^(?:settings|настройки|设置|設定)$/i;
+const SIDEBAR_NEW_CONVO_LABEL_RE = /^(?:\+\s*)?(?:new conversation|новый разговор|новый диалог|новый чат|新对话|新しい会話)(?:\s*ctrl\+n)?$/i;
+const SIDEBAR_AUTOMATIONS_LABEL_RE = /^(?:automations|автоматизации|自动化|自動化)$/i;
+const SIDEBAR_PLUGINS_LABEL_RE = /^(?:plugins|плагины|插件|プラグイン)$/i;
 
 const MAX_KNOWN_TIER_CACHE_SIZE = 240;
 const MIN_STAGE_DIMENSION_PX = 120;
@@ -110,6 +119,11 @@ const taggedTurnRails = new Set();
 const seenRunningIds = new Set();
 const recentlyDoneIds = new Set();
 const knownTierByConversationId = new Map();
+// Зафиксированная ступень модели на время текущего запуска чата, чтобы смена селектора
+// для следующего сообщения не меняла огонь уже выполняющегося запроса
+const runningTierByConversationId = new Map();
+const seenIdleConversationIds = new Set();
+const pendingLaunchByConversationId = new Map();
 
 // Служебное состояние сайдбара, кэш модели и таймеры троттлинга
 const sidebarRuntime = {
@@ -132,17 +146,27 @@ const turnRailState = {
   lastRootElement: null,
 };
 
-// Инжектированный CSS и состояние прямого View Transition между чатами
+// Инжектированный CSS и состояние прямого View Transition между вкладками
 const viewTransitionCssHandle = ctx.injectCss('', 'vt-bayer-mask');
 const viewTransitionState = {
   sequenceId: 0,
   isActive: false,
   isWaitingForTarget: false,
   transition: null,
+  stageRoot: null,
   targetElement: null,
+  targetKind: 'chat',
+  targetKey: '',
+  targetPageId: '',
+  targetTabId: '',
   targetRowElement: null,
   targetConversationId: '',
   clickTargetElement: null,
+  sourceKind: 'chat',
+  sourcePathname: '',
+  sourceHadCustomPage: false,
+  sourceSheetTextSig: '',
+  keepStageVisibleDuringTransition: false,
   waitStartedAtMs: 0,
   stableFrameCount: 0,
   lastViewportHeightPx: -1,
@@ -3722,6 +3746,68 @@ function resolveConversationModelLabel(reduxState, lookupById, conversationId, s
   return '';
 }
 
+// Читает модель именно из серверного состояния траектории (summary / trajectorySync),
+// минуя клиентский выбор modelSelection.byConversation, который меняется до отправки следующего хода
+function resolveServerRunningModelLabel(reduxState, lookupById, conversationId, summary) {
+  const safeId = conversationId && conversationId !== HOME_CONVERSATION_KEY ? String(conversationId) : '';
+  if (summary && typeof summary === 'object') {
+    const fromSummary = (
+      lookupModelLabelFromValue(lookupById, summary.requestedModel) ||
+      lookupModelLabelFromValue(lookupById, summary.latestModel) ||
+      lookupModelLabelFromValue(lookupById, summary.modelLabel) ||
+      lookupModelLabelFromValue(lookupById, summary.lastModel) ||
+      lookupModelLabelFromValue(lookupById, summary.model) ||
+      lookupModelLabelFromValue(lookupById, summary.modelId)
+    );
+    if (fromSummary) return fromSummary;
+  }
+
+  if (reduxState && safeId) {
+    const syncedEntry = reduxState.modelSelection?.trajectorySync?.[safeId];
+    const fromSync = (
+      lookupModelLabelFromValue(lookupById, syncedEntry?.synced?.label) ||
+      lookupModelLabelFromValue(lookupById, syncedEntry?.synced?.model) ||
+      lookupModelLabelFromValue(lookupById, syncedEntry?.label) ||
+      lookupModelLabelFromValue(lookupById, syncedEntry?.model)
+    );
+    if (fromSync) return fromSync;
+  }
+  return '';
+}
+
+function normalizeConversationTrackKey(conversationId) {
+  const cleanId = String(conversationId || '').trim();
+  if (!cleanId || cleanId === HOME_CONVERSATION_KEY) {
+    return ACTIVE_CHAT_FALLBACK_KEY;
+  }
+  return cleanId;
+}
+
+function recordPendingLaunchTier(conversationId, tier, nowMs) {
+  if (typeof tier !== 'number' || tier < 0) return;
+  const trackKey = conversationId ? String(conversationId).trim() : HOME_CONVERSATION_KEY;
+  const resolvedKey = trackKey || HOME_CONVERSATION_KEY;
+  // Если чат уже выполняется, не перезаписываем модель текущего запуска при отправке в очередь
+  if (resolvedKey !== HOME_CONVERSATION_KEY && runningTierByConversationId.has(resolvedKey)) {
+    return;
+  }
+  pendingLaunchByConversationId.set(resolvedKey, { tier, atMs: nowMs });
+}
+
+function consumePendingLaunchTier(trackKey, nowMs) {
+  const candidateKeys = [trackKey, HOME_CONVERSATION_KEY];
+  for (let i = 0; i < candidateKeys.length; i += 1) {
+    const key = candidateKeys[i];
+    const entry = pendingLaunchByConversationId.get(key);
+    if (!entry) continue;
+    pendingLaunchByConversationId.delete(key);
+    if (nowMs - entry.atMs <= PENDING_LAUNCH_TTL_MS && typeof entry.tier === 'number' && entry.tier >= 0) {
+      return entry.tier;
+    }
+  }
+  return -1;
+}
+
 function rememberConversationTier(conversationId, tier) {
   if (!conversationId || typeof tier !== 'number' || tier < 0) return;
   if (knownTierByConversationId.size > MAX_KNOWN_TIER_CACHE_SIZE && !knownTierByConversationId.has(conversationId)) {
@@ -3733,27 +3819,108 @@ function rememberConversationTier(conversationId, tier) {
   knownTierByConversationId.set(conversationId, tier);
 }
 
-// Определяет ступень перегрева для строки в сайдбаре, даже если чат работает в фоне
+// Фиксирует ступень модели на момент старта генерации и удерживает её до завершения хода,
+// чтобы переключение селектора модели в композере не подменяло пламя уже запущенного запроса
+function reconcileConversationRunningTier({ conversationId, isRunning, selectedTier, serverRunningTier, nowMs }) {
+  const trackKey = normalizeConversationTrackKey(conversationId);
+
+  if (!isRunning) {
+    runningTierByConversationId.delete(trackKey);
+    seenIdleConversationIds.add(trackKey);
+    if (conversationId && selectedTier >= 0) {
+      rememberConversationTier(conversationId, selectedTier);
+    }
+    return selectedTier;
+  }
+
+  if (runningTierByConversationId.has(trackKey)) {
+    return runningTierByConversationId.get(trackKey);
+  }
+
+  let latchedTier = consumePendingLaunchTier(trackKey, nowMs);
+  if (latchedTier < 0) {
+    const wasSeenIdle = seenIdleConversationIds.has(trackKey);
+    if (!wasSeenIdle && typeof serverRunningTier === 'number' && serverRunningTier >= 0) {
+      // Если мод загрузился посреди уже идущей генерации, доверяем серверной траектории,
+      // т.к. селектор в композере пользователь мог уже переключить на следующую модель
+      latchedTier = serverRunningTier;
+    } else if (typeof selectedTier === 'number' && selectedTier >= 0) {
+      latchedTier = selectedTier;
+    } else if (typeof serverRunningTier === 'number' && serverRunningTier >= 0) {
+      latchedTier = serverRunningTier;
+    } else {
+      latchedTier = MODEL_TIER_MEDIUM;
+    }
+  }
+
+  runningTierByConversationId.set(trackKey, latchedTier);
+  if (conversationId) {
+    rememberConversationTier(conversationId, latchedTier);
+  }
+  return latchedTier;
+}
+
+// Освобождает фиксацию модели для фоновых чатов, завершившихся вне видимой части сайдбара
+function pruneFinishedRunningTiers(summaryMaps, activeConversationId, isActiveChatRunning) {
+  if (!summaryMaps || runningTierByConversationId.size === 0) return;
+  const activeTrackKey = normalizeConversationTrackKey(activeConversationId);
+  for (const trackKey of Array.from(runningTierByConversationId.keys())) {
+    if (trackKey === ACTIVE_CHAT_FALLBACK_KEY) continue;
+    if (trackKey === activeTrackKey && isActiveChatRunning) continue;
+    const summary = getSummaryForConversationId(summaryMaps, trackKey);
+    if (summary && !ctx.state.isSummaryRunning(summary)) {
+      runningTierByConversationId.delete(trackKey);
+      seenIdleConversationIds.add(trackKey);
+    }
+  }
+}
+
+// Определяет ступень перегрева для строки в сайдбаре, сохраняя зафиксированный tier текущего запуска
 function resolveRowModelTier(reduxState, lookupById, conversationId, summary, isSelected, activeModelTier) {
   if (isSelected) {
-    if (conversationId) rememberConversationTier(conversationId, activeModelTier);
+    if (conversationId && activeModelTier >= 0) {
+      rememberConversationTier(conversationId, activeModelTier);
+    }
     return activeModelTier;
+  }
+
+  if (conversationId && runningTierByConversationId.has(conversationId)) {
+    return runningTierByConversationId.get(conversationId);
+  }
+
+  const serverLabel = resolveServerRunningModelLabel(reduxState, lookupById, conversationId, summary);
+  if (serverLabel) {
+    const detectedTier = classifyModelTier(serverLabel);
+    if (conversationId) {
+      runningTierByConversationId.set(conversationId, detectedTier);
+      rememberConversationTier(conversationId, detectedTier);
+    }
+    return detectedTier;
   }
 
   const perConversationLabel = resolveConversationModelLabel(reduxState, lookupById, conversationId, summary, false);
   if (perConversationLabel) {
     const detectedTier = classifyModelTier(perConversationLabel);
-    if (conversationId) rememberConversationTier(conversationId, detectedTier);
+    if (conversationId) {
+      runningTierByConversationId.set(conversationId, detectedTier);
+      rememberConversationTier(conversationId, detectedTier);
+    }
     return detectedTier;
   }
 
   if (conversationId && knownTierByConversationId.has(conversationId)) {
-    return knownTierByConversationId.get(conversationId);
+    const knownTier = knownTierByConversationId.get(conversationId);
+    runningTierByConversationId.set(conversationId, knownTier);
+    return knownTier;
   }
 
   const defaultLabel = resolveConversationModelLabel(reduxState, lookupById, '', null, true);
   if (defaultLabel) {
-    return classifyModelTier(defaultLabel);
+    const defaultTier = classifyModelTier(defaultLabel);
+    if (conversationId) {
+      runningTierByConversationId.set(conversationId, defaultTier);
+    }
+    return defaultTier;
   }
   return -1;
 }
@@ -4670,9 +4837,6 @@ function readActiveModelTier(activeView, reduxState, modelLookup, activeConversa
   if (modelLabel) {
     modelDetectState.lastLabel = modelLabel;
     modelDetectState.lastTier = classifyModelTier(modelLabel);
-    if (activeConversationId) {
-      rememberConversationTier(activeConversationId, modelDetectState.lastTier);
-    }
   }
   return modelDetectState.lastTier;
 }
@@ -5008,61 +5172,90 @@ function computeStageReadingGeometry(mount, hostLeft, hostTop, stageWidthPx, sta
   return { colLeftCell, colRightCell, occlusionBounds };
 }
 
+function hideCenterScrollFades(mount) {
+  if (!mount) return;
+  if (mount.topFadeElement) mount.topFadeElement.style.display = 'none';
+  if (mount.bottomFadeElement) mount.bottomFadeElement.style.display = 'none';
+}
+
+// Показывает верхний/нижний градиент прокрутки только когда за краем реально скрыт контент чата,
+// чтобы над композером не висела лишняя тёмная полоса при отсутствии прокрутки
+function updateScrollFadeVisibility(mount, viewportElement) {
+  if (!mount?.topFadeElement || !mount?.bottomFadeElement || !viewportElement) {
+    hideCenterScrollFades(mount);
+    return;
+  }
+  const hasTopOverflow = viewportElement.scrollTop > 4;
+  const remainingBottomPx = viewportElement.scrollHeight - viewportElement.clientHeight - viewportElement.scrollTop;
+  const hasBottomOverflow = remainingBottomPx > 4;
+  mount.topFadeElement.style.display = hasTopOverflow ? 'block' : 'none';
+  mount.bottomFadeElement.style.display = hasBottomOverflow ? 'block' : 'none';
+}
+
 function syncCenterScrollFades(mount, hostLeft, hostTop, stageWidthPx, stageHeightPx, colLeftCell, colRightCell) {
   if (!mount?.root?.isConnected || !mount.topFadeElement || !mount.bottomFadeElement) return;
   const chatRoot = mount.chatRoot?.isConnected ? mount.chatRoot : null;
   const viewportElement = chatRoot?.querySelector?.('[data-testid="autoscroll-viewport"]') || null;
-  if (mount.mode !== 'chat' || !viewportElement || !mount.isVisible) {
-    mount.topFadeElement.style.display = 'none';
-    mount.bottomFadeElement.style.display = 'none';
+  const fadeHost = viewportElement?.parentElement || null;
+  if (mount.mode !== 'chat' || !viewportElement || !fadeHost?.isConnected || !mount.isVisible) {
+    hideCenterScrollFades(mount);
     return;
   }
 
-  const rootRect = mount.root.getBoundingClientRect?.();
+  // Монтируем градиенты внутрь обёртки autoscroll-viewport (z-index: 5):
+  // так они лежат строго поверх прокручиваемого текста, но НИЖЕ кнопок ↑/↓ (z-20),
+  // ниже поля ввода, очереди сообщений и любых всплывающих меню
+  let isPositionedHost = false;
+  try {
+    isPositionedHost = getComputedStyle(fadeHost).position !== 'static';
+  } catch {
+    // Отсоединённая обёртка безопасно пропускается
+  }
+  if (!isPositionedHost) {
+    hideCenterScrollFades(mount);
+    return;
+  }
+
+  const hostRect = fadeHost.getBoundingClientRect?.();
   const viewportRect = viewportElement.getBoundingClientRect?.();
-  if (!rootRect || !viewportRect || viewportRect.width < 120 || viewportRect.height < 80) {
-    mount.topFadeElement.style.display = 'none';
-    mount.bottomFadeElement.style.display = 'none';
+  if (!hostRect || !viewportRect || viewportRect.width < 120 || viewportRect.height < 80) {
+    hideCenterScrollFades(mount);
     return;
   }
 
+  const composerRect = mount.composer?.isConnected ? mount.composer.getBoundingClientRect?.() : null;
   const hasReadingColumn = colLeftCell >= 0 && colRightCell > colLeftCell;
-  const leftEdgePx = hasReadingColumn
-    ? Math.max(viewportRect.left, hostLeft + colLeftCell * pixelCellPx)
-    : viewportRect.left;
-  const rightEdgePx = hasReadingColumn
-    ? Math.min(viewportRect.right, hostLeft + colRightCell * pixelCellPx)
-    : viewportRect.right;
+  let leftEdgePx = viewportRect.left;
+  let rightEdgePx = viewportRect.right;
+
+  if (composerRect && composerRect.width >= 180) {
+    leftEdgePx = Math.max(viewportRect.left, composerRect.left);
+    rightEdgePx = Math.min(viewportRect.right, composerRect.right);
+  } else if (hasReadingColumn) {
+    leftEdgePx = Math.max(viewportRect.left, hostLeft + colLeftCell * pixelCellPx);
+    rightEdgePx = Math.min(viewportRect.right, hostLeft + colRightCell * pixelCellPx);
+  }
+
   const fadeWidthPx = Math.max(0, Math.round(rightEdgePx - leftEdgePx));
   if (fadeWidthPx < 80) {
-    mount.topFadeElement.style.display = 'none';
-    mount.bottomFadeElement.style.display = 'none';
+    hideCenterScrollFades(mount);
     return;
   }
 
-  // Позиционируем градиенты строго ВНУТРИ скруглённой рамки рабочего листа (ниже верхней 1px границы
-  // и выше нижней), используя padding-box координаты mount.root, чтобы никогда не перекрывать линию рамки
-  const rootPadLeft = hostLeft - Math.max(0, mount.insetLeft);
-  const rootPadTop = hostTop - Math.max(0, mount.insetTop);
-  const relLeftPx = Math.round(leftEdgePx - rootPadLeft);
-  const safeTopPx = Math.max(viewportRect.top, hostTop + 1);
-  const topFadeY = Math.ceil(safeTopPx - rootPadTop);
-  const composerRect = mount.composer?.isConnected ? mount.composer.getBoundingClientRect?.() : null;
-  const rawBottomLimitPx = (composerRect && composerRect.top > viewportRect.top + 60)
-    ? Math.min(viewportRect.bottom, composerRect.top)
-    : viewportRect.bottom;
-  const safeBottomPx = Math.min(rawBottomLimitPx, hostTop + stageHeightPx - 1);
-  const bottomFadeY = Math.floor(safeBottomPx - rootPadTop - 34);
+  if (mount.topFadeElement.parentElement !== fadeHost) {
+    fadeHost.appendChild(mount.topFadeElement);
+  }
+  if (mount.bottomFadeElement.parentElement !== fadeHost) {
+    fadeHost.appendChild(mount.bottomFadeElement);
+  }
 
+  const relLeftPx = Math.max(0, Math.round(leftEdgePx - hostRect.left));
   mount.topFadeElement.style.left = `${relLeftPx}px`;
-  mount.topFadeElement.style.top = `${topFadeY}px`;
   mount.topFadeElement.style.width = `${fadeWidthPx}px`;
-  mount.topFadeElement.style.display = 'block';
-
   mount.bottomFadeElement.style.left = `${relLeftPx}px`;
-  mount.bottomFadeElement.style.top = `${Math.max(topFadeY + 28, bottomFadeY)}px`;
   mount.bottomFadeElement.style.width = `${fadeWidthPx}px`;
-  mount.bottomFadeElement.style.display = 'block';
+
+  updateScrollFadeVisibility(mount, viewportElement);
 }
 
 function pushStageGeometry(mount, stageWidthPx, stageHeightPx, colLeftCell, colRightCell, occlusionBounds, shouldForceCanvasCss = false) {
@@ -5431,8 +5624,6 @@ function createStageMount(stageRoot, initialMode, activeView, chatRoot, initialI
   stageRoot.setAttribute('data-ag-cr-pe-root', '1');
   const disposeDecorate = ctx.dom.decorate(stageRoot, 'stage-background');
   stageRoot.insertBefore(hostElement, stageRoot.firstChild);
-  stageRoot.appendChild(topFadeElement);
-  stageRoot.appendChild(bottomFadeElement);
 
   const rootRect = stageRoot.getBoundingClientRect?.();
   const initialWidthPx = Math.max(MIN_STAGE_DIMENSION_PX, Math.round(rootRect?.width || stageRoot.clientWidth || 800));
@@ -5500,6 +5691,7 @@ function createStageMount(stageRoot, initialMode, activeView, chatRoot, initialI
       return;
     }
     if (!isMainChatScrollTarget(mount, targetElement)) return;
+    updateScrollFadeVisibility(mount, targetElement);
     if (mount.scrollTargetElement !== targetElement) {
       mount.scrollTargetElement = targetElement;
       mount.lastScrollTopPx = targetElement.scrollTop;
@@ -5594,8 +5786,6 @@ function reparentStageMount(mount, nextRoot) {
   nextRoot.setAttribute('data-ag-cr-pe-root', '1');
   mount.disposeDecorate = ctx.dom.decorate(nextRoot, 'stage-background');
   nextRoot.insertBefore(mount.host, nextRoot.firstChild);
-  if (mount.topFadeElement) nextRoot.appendChild(mount.topFadeElement);
-  if (mount.bottomFadeElement) nextRoot.appendChild(mount.bottomFadeElement);
 
   try {
     mount.rootResizeObserver?.observe(nextRoot);
@@ -5930,11 +6120,19 @@ function hideFireWaveOverlay(shouldRemoveDom = false) {
   }
 }
 
-// Подготавливает Top-Layer холст диагональной Bayer-волны точно по сетке и координатам
-// живого бокового огня (.ag-cr-pe-stage-host), чтобы пиксели перехода на 100% совпадали с сеткой огня.
-function prepareLiveFireWaveLayer(mount, targetElement) {
+// Подготавливает Top-Layer холст вертикальной Bayer-волны точно по сетке и координатам
+// живого бокового огня (.ag-cr-pe-stage-host) или самого целевого листа, если сцена огня выключена.
+function prepareLiveFireWaveLayer(stageRoot, targetElement, targetTabKind) {
   const specMeta = viewTransitionState.specMeta;
-  if (!mount?.root?.isConnected || !targetElement?.isConnected || !specMeta) return false;
+  if (!stageRoot?.isConnected || !targetElement?.isConnected || !specMeta) return false;
+
+  try {
+    if (getComputedStyle(stageRoot).position === 'static') {
+      stageRoot.style.position = 'relative';
+    }
+  } catch {
+    // Игнорируем ошибку вычисления position на отсоединённом контейнере
+  }
 
   if (!viewTransitionState.waveClipElement) {
     const clipElement = document.createElement('div');
@@ -5952,22 +6150,24 @@ function prepareLiveFireWaveLayer(mount, targetElement) {
     viewTransitionState.waveContext = canvasElement.getContext('2d', { alpha: true });
   }
 
-  if (viewTransitionState.waveClipElement.parentElement !== mount.root) {
-    mount.root.appendChild(viewTransitionState.waveClipElement);
+  if (viewTransitionState.waveClipElement.parentElement !== stageRoot) {
+    stageRoot.appendChild(viewTransitionState.waveClipElement);
   }
 
-  const rootRect = mount.root.getBoundingClientRect?.();
+  const rootRect = stageRoot.getBoundingClientRect?.();
   const targetRect = targetElement.getBoundingClientRect?.();
-  const hostRect = mount.host?.isConnected ? mount.host.getBoundingClientRect?.() : null;
+  const activeMount = stageMount && stageMount.root === stageRoot ? stageMount : null;
+  const hostRect = activeMount?.host?.isConnected ? activeMount.host.getBoundingClientRect?.() : null;
   if (!rootRect || !targetRect || targetRect.width < 80 || targetRect.height < 80) {
     return false;
   }
 
   const hasHostLayout = Boolean(
+    activeMount &&
     hostRect &&
-    mount.insetTop >= 0 &&
-    mount.widthPx >= MIN_STAGE_DIMENSION_PX &&
-    mount.heightPx >= MIN_STAGE_DIMENSION_PX
+    activeMount.insetTop >= 0 &&
+    activeMount.widthPx >= MIN_STAGE_DIMENSION_PX &&
+    activeMount.heightPx >= MIN_STAGE_DIMENSION_PX
   );
 
   const cellSize = specMeta.cellSize;
@@ -5977,25 +6177,34 @@ function prepareLiveFireWaveLayer(mount, targetElement) {
   let stageHeightPx = Math.round(targetRect.height);
 
   if (hasHostLayout) {
-    // Повторяем точные инсеты и скругление mount.host — начало сетки (0, 0) совпадает с живым огнём до 0.000 px
-    clipElement.style.top = `${mount.insetTop}px`;
-    clipElement.style.left = `${mount.insetLeft}px`;
-    clipElement.style.right = `${mount.insetRight}px`;
-    clipElement.style.bottom = `${mount.insetBottom}px`;
+    // Повторяем точные инсеты и скругление stageMount.host — сетка совпадает с живым огнём до 0.000 px
+    clipElement.style.top = `${activeMount.insetTop}px`;
+    clipElement.style.left = `${activeMount.insetLeft}px`;
+    clipElement.style.right = `${activeMount.insetRight}px`;
+    clipElement.style.bottom = `${activeMount.insetBottom}px`;
     clipElement.style.width = '';
     clipElement.style.height = '';
-    clipElement.style.borderRadius = mount.clipRadius || '';
-    stageWidthPx = mount.widthPx;
-    stageHeightPx = mount.heightPx;
+    clipElement.style.borderRadius = activeMount.clipRadius || '';
+    stageWidthPx = activeMount.widthPx;
+    stageHeightPx = activeMount.heightPx;
     viewTransitionState.waveTargetOffsetPxY = targetRect.top - hostRect.top;
   } else {
+    let resolvedRadius = '12px';
+    try {
+      const targetRadius = getComputedStyle(targetElement).borderRadius;
+      if (targetRadius && targetRadius !== '0px') {
+        resolvedRadius = targetRadius;
+      }
+    } catch {
+      // Используем стандартное скругление листа Antigravity
+    }
     clipElement.style.top = `${Math.round(targetRect.top - rootRect.top)}px`;
     clipElement.style.left = `${Math.round(targetRect.left - rootRect.left)}px`;
     clipElement.style.right = '';
     clipElement.style.bottom = '';
     clipElement.style.width = `${stageWidthPx}px`;
     clipElement.style.height = `${stageHeightPx}px`;
-    clipElement.style.borderRadius = mount.clipRadius || '';
+    clipElement.style.borderRadius = activeMount?.clipRadius || resolvedRadius;
     viewTransitionState.waveTargetOffsetPxY = 0;
   }
 
@@ -6025,8 +6234,11 @@ function prepareLiveFireWaveLayer(mount, targetElement) {
     viewTransitionState.waveContext.putImageData(viewTransitionState.waveImageData, 0, 0);
   }
 
-  const targetIsRunning = Boolean(mount.targetIntensity > 0.25);
-  const targetModelTier = typeof mount.modelTier === 'number' ? mount.modelTier : MODEL_TIER_MEDIUM;
+  const isTargetChat = targetTabKind === 'chat';
+  const targetIsRunning = Boolean(isTargetChat && activeMount && activeMount.targetIntensity > 0.25);
+  const targetModelTier = (isTargetChat && activeMount && typeof activeMount.modelTier === 'number')
+    ? activeMount.modelTier
+    : MODEL_TIER_MEDIUM;
   viewTransitionState.wavePaletteKey = specMeta.resolvePaletteKey(
     viewTransitionState.sourceIsRunning,
     viewTransitionState.sourceModelTier,
@@ -6159,14 +6371,33 @@ function clearViewTransitionAttributes(targetElement) {
   } catch {
     // Атрибут мог быть уже снят
   }
+  const resolvedElement = targetElement || viewTransitionState.targetElement;
   try {
-    (targetElement || viewTransitionState.targetElement)?.removeAttribute?.('data-ag-cr-pe-vt-target');
+    resolvedElement?.removeAttribute?.('data-ag-cr-pe-vt-target');
+    resolvedElement?.removeAttribute?.('data-ag-cr-pe-vt-opaque');
+    resolvedElement?.style?.removeProperty?.('--ag-cr-pe-vt-radius');
   } catch {
     // Целевой узел мог быть уже размонтирован при переключении вкладки
   }
   if (!targetElement || targetElement === viewTransitionState.targetElement) {
     viewTransitionState.targetElement = null;
   }
+}
+
+function resetViewTransitionTargets() {
+  viewTransitionState.stageRoot = null;
+  viewTransitionState.targetKind = 'chat';
+  viewTransitionState.targetKey = '';
+  viewTransitionState.targetPageId = '';
+  viewTransitionState.targetTabId = '';
+  viewTransitionState.targetRowElement = null;
+  viewTransitionState.targetConversationId = '';
+  viewTransitionState.clickTargetElement = null;
+  viewTransitionState.sourceKind = 'chat';
+  viewTransitionState.sourcePathname = '';
+  viewTransitionState.sourceHadCustomPage = false;
+  viewTransitionState.sourceSheetTextSig = '';
+  viewTransitionState.keepStageVisibleDuringTransition = false;
 }
 
 function cancelChatSwitchTransition(shouldRemoveDom = false) {
@@ -6179,9 +6410,7 @@ function cancelChatSwitchTransition(shouldRemoveDom = false) {
   viewTransitionState.transition = null;
   viewTransitionState.isActive = false;
   viewTransitionState.isWaitingForTarget = false;
-  viewTransitionState.targetRowElement = null;
-  viewTransitionState.targetConversationId = '';
-  viewTransitionState.clickTargetElement = null;
+  resetViewTransitionTargets();
 
   if (previousTransition) {
     try {
@@ -6194,22 +6423,49 @@ function cancelChatSwitchTransition(shouldRemoveDom = false) {
   clearViewTransitionAttributes(null);
 }
 
-function dispatchLiveSwitchClick(rowElement, conversationId, clickTargetElement) {
-  let liveRow = rowElement?.isConnected ? rowElement : null;
-  if (!liveRow && conversationId) {
-    const escapedId = CSS.escape(conversationId);
-    liveRow = document.querySelector(
-      `[data-testid="conversation-row-sidebar"][data-cascade-id="${escapedId}"], ` +
-      `[data-testid="conversation-row"][data-cascade-id="${escapedId}"]`
+// Выполняет реальный клик по целевой кнопке/строке сайдбара в обход нашего перехватчика
+function dispatchLiveSwitchClick(switchTarget) {
+  if (!switchTarget) return false;
+
+  if (switchTarget.kind === 'chat') {
+    let liveRow = switchTarget.rowElement?.isConnected ? switchTarget.rowElement : null;
+    if (!liveRow && switchTarget.conversationId) {
+      const escapedId = CSS.escape(switchTarget.conversationId);
+      liveRow = document.querySelector(
+        `[data-testid="conversation-row-sidebar"][data-cascade-id="${escapedId}"], ` +
+        `[data-testid="conversation-row"][data-cascade-id="${escapedId}"]`
+      );
+    }
+
+    const isTargetInsideRow = Boolean(
+      switchTarget.clickTargetElement?.isConnected && (!liveRow || liveRow.contains(switchTarget.clickTargetElement))
     );
+    const clickableElement = isTargetInsideRow
+      ? switchTarget.clickTargetElement
+      : (liveRow?.querySelector?.('a[href]') || liveRow);
+    if (!clickableElement) return false;
+
+    shouldBypassSwitchClick = true;
+    try {
+      clickableElement.click();
+    } finally {
+      shouldBypassSwitchClick = false;
+    }
+    return true;
   }
 
-  const isTargetInsideRow = Boolean(
-    clickTargetElement?.isConnected && (!liveRow || liveRow.contains(clickTargetElement))
-  );
-  const clickableElement = isTargetInsideRow
-    ? clickTargetElement
-    : (liveRow?.querySelector?.('a[href]') || liveRow);
+  let clickableElement = switchTarget.clickTargetElement?.isConnected ? switchTarget.clickTargetElement : null;
+  if (!clickableElement && switchTarget.kind === 'custom-page' && switchTarget.pageId) {
+    clickableElement = document.querySelector(
+      `.ag-cr-sidebar-page-btn[data-ag-cr-sidebar-page="${CSS.escape(switchTarget.pageId)}"]`
+    );
+  }
+  if (!clickableElement && switchTarget.kind === 'native-tab' && switchTarget.tabId) {
+    const selector = switchTarget.tabId === 'automations'
+      ? '[data-testid="automations-button"]'
+      : '[data-testid="plugins-button"]';
+    clickableElement = document.querySelector(selector);
+  }
   if (!clickableElement) return false;
 
   shouldBypassSwitchClick = true;
@@ -6221,9 +6477,275 @@ function dispatchLiveSwitchClick(rowElement, conversationId, clickTargetElement)
   return true;
 }
 
-// Ждёт стабилизации DOM нового чата внутри updateCallback View Transition.
+// Находит корневой контейнер правой рабочей области для переходов, даже если stageMount ещё не создан
+function resolveTransitionStageRoot() {
+  if (stageMount?.root?.isConnected) {
+    return stageMount.root;
+  }
+  const activeView = ctx.dom.findVisibleChatRoot() || ctx.dom.findVisibleHomeRoot();
+  if (activeView) {
+    const persistentRoot = ctx.dom.findPersistentStageRoot(activeView);
+    if (persistentRoot?.isConnected) return persistentRoot;
+  }
+
+  const auxFirstPane = document.querySelector('[data-testid="aux-pane-split"]')?.children?.[0];
+  if (auxFirstPane?.isConnected) {
+    const auxRect = auxFirstPane.getBoundingClientRect?.();
+    if (auxRect && auxRect.width >= 200 && auxRect.height >= 200) {
+      return auxFirstPane;
+    }
+  }
+
+  const sidebarSplit = document.querySelector('[data-testid="sidebar-split"]');
+  if (sidebarSplit?.children) {
+    let widestPane = null;
+    let widestWidthPx = 0;
+    for (let i = 1; i < sidebarSplit.children.length; i += 1) {
+      const childElement = sidebarSplit.children[i];
+      const childRect = childElement?.getBoundingClientRect?.();
+      if (childRect && childRect.width >= 200 && childRect.width > widestWidthPx) {
+        widestWidthPx = childRect.width;
+        widestPane = childElement;
+      }
+    }
+    if (widestPane) {
+      return widestPane.querySelector?.('.agy-sheet') || widestPane;
+    }
+  }
+  return null;
+}
+
+// Находит область рабочего листа под верхней полосой заголовка (для Автоматизаций, Плагинов и Home)
+function findNativeSheetContentTarget(stageRoot) {
+  if (!stageRoot?.isConnected) return null;
+  const rootRect = stageRoot.getBoundingClientRect?.();
+  if (!rootRect || rootRect.width < 120 || rootRect.height < 120) return null;
+
+  let currentElement = null;
+  let widestChildPx = 0;
+  const rootChildren = stageRoot.children || [];
+  for (let i = 0; i < rootChildren.length; i += 1) {
+    const childElement = rootChildren[i];
+    if (!childElement || childElement.hasAttribute?.('data-ag-cr-owned')) continue;
+    const childRect = childElement.getBoundingClientRect?.();
+    if (childRect && childRect.width > widestChildPx && childRect.height >= rootRect.height * 0.6) {
+      widestChildPx = childRect.width;
+      currentElement = childElement;
+    }
+  }
+  if (!currentElement) return null;
+
+  // Спускаемся сквозь обёртки полной высоты, чтобы отделить titlebar (top: 0..46) от самого листа
+  for (let depth = 0; depth < 6; depth += 1) {
+    const children = currentElement.children || [];
+    let sheetCandidate = null;
+    let fullWrapperCandidate = null;
+    let fullWrapperCount = 0;
+
+    for (let i = 0; i < children.length; i += 1) {
+      const childElement = children[i];
+      if (!childElement || childElement.hasAttribute?.('data-ag-cr-owned')) continue;
+      const childRect = childElement.getBoundingClientRect?.();
+      if (!childRect || childRect.width < rootRect.width * 0.72 || childRect.height < rootRect.height * 0.62) {
+        continue;
+      }
+      const hasTitlebar = Boolean(
+        childElement.querySelector?.('[data-testid="pane-titlebar-toolbar"], [data-testid="title-menu-bar"]')
+      );
+      if (!hasTitlebar && childRect.top >= rootRect.top + 18) {
+        sheetCandidate = childElement;
+        break;
+      }
+      if (hasTitlebar) {
+        fullWrapperCandidate = childElement;
+        fullWrapperCount += 1;
+      }
+    }
+
+    if (sheetCandidate) return sheetCandidate;
+    if (fullWrapperCount === 1 && fullWrapperCandidate) {
+      currentElement = fullWrapperCandidate;
+      continue;
+    }
+    break;
+  }
+
+  return currentElement;
+}
+
+// Находит целевой DOM-лист для View Transition строго ВНЕ живого бокового огня и верхней панели окна
+function findViewTransitionContentTarget(stageRoot, tabKind, preferredChatRoot) {
+  if (!stageRoot?.isConnected) return null;
+
+  if (tabKind === 'custom-page') {
+    const customPageHost =
+      stageRoot.querySelector?.('.ag-cr-sidebar-page-host') ||
+      document.querySelector('.ag-cr-sidebar-page-host');
+    const customBody = customPageHost?.querySelector?.('.ag-cr-sidebar-page-body') || customPageHost;
+    if (customBody?.isConnected) return customBody;
+  }
+
+  if (tabKind === 'chat') {
+    let chatElement = null;
+    if (preferredChatRoot?.isConnected && stageRoot.contains(preferredChatRoot)) {
+      chatElement = preferredChatRoot;
+    } else if (stageMount?.chatRoot?.isConnected && stageRoot.contains(stageMount.chatRoot)) {
+      chatElement = stageMount.chatRoot;
+    } else {
+      chatElement = ctx.dom.findVisibleChatRoot();
+    }
+    if (
+      chatElement &&
+      chatElement.isConnected &&
+      chatElement !== stageMount?.host &&
+      !chatElement.contains(stageMount?.host)
+    ) {
+      return chatElement;
+    }
+  }
+
+  return findNativeSheetContentTarget(stageRoot);
+}
+
+function bindViewTransitionTarget(nextElement, isOpaqueTarget = false) {
+  if (viewTransitionState.targetElement && viewTransitionState.targetElement !== nextElement) {
+    try {
+      viewTransitionState.targetElement.removeAttribute('data-ag-cr-pe-vt-target');
+      viewTransitionState.targetElement.removeAttribute('data-ag-cr-pe-vt-opaque');
+      viewTransitionState.targetElement.style?.removeProperty?.('--ag-cr-pe-vt-radius');
+    } catch {
+      // Предыдущий элемент мог уже быть размонтирован
+    }
+  }
+  viewTransitionState.targetElement = nextElement || null;
+  if (!nextElement?.isConnected) return;
+
+  try {
+    nextElement.setAttribute('data-ag-cr-pe-vt-target', '1');
+    if (isOpaqueTarget) {
+      nextElement.setAttribute('data-ag-cr-pe-vt-opaque', '1');
+      const radiusValue = stageMount?.clipRadius || '12px';
+      nextElement.style?.setProperty?.('--ag-cr-pe-vt-radius', radiusValue);
+    } else {
+      nextElement.removeAttribute('data-ag-cr-pe-vt-opaque');
+      nextElement.style?.removeProperty?.('--ag-cr-pe-vt-radius');
+    }
+  } catch {
+    // Целевой узел безопасно пропускается при внезапном демонтаже
+  }
+}
+
+function checkMetricsStability(metricHeight, metricCount) {
+  if (
+    metricHeight === viewTransitionState.lastViewportHeightPx &&
+    metricCount === viewTransitionState.lastViewportChildCount
+  ) {
+    viewTransitionState.stableFrameCount += 1;
+  } else {
+    viewTransitionState.lastViewportHeightPx = metricHeight;
+    viewTransitionState.lastViewportChildCount = metricCount;
+    viewTransitionState.stableFrameCount = 0;
+  }
+  return viewTransitionState.stableFrameCount >= VIEW_TRANSITION_STABLE_FRAMES_REQUIRED;
+}
+
+function isChatTargetReady(elapsedMs) {
+  if (document.querySelector('.ag-cr-sidebar-page-host')) return false;
+
+  const targetId = viewTransitionState.targetConversationId;
+  const currentId = ctx.state.getActiveConversationId();
+  let liveRow = viewTransitionState.targetRowElement?.isConnected ? viewTransitionState.targetRowElement : null;
+  if (!liveRow && targetId) {
+    liveRow = document.querySelector(`[data-testid="conversation-row-sidebar"][data-cascade-id="${CSS.escape(targetId)}"]`);
+  }
+
+  const isRowSelected = Boolean(
+    liveRow && (
+      liveRow.getAttribute('data-selected') === 'true' ||
+      liveRow.getAttribute('aria-current') === 'page' ||
+      liveRow.getAttribute('aria-selected') === 'true'
+    )
+  );
+  if (currentId !== targetId && !isRowSelected) return false;
+
+  const chatRoot = ctx.dom.findVisibleChatRoot();
+  if (!chatRoot) return false;
+
+  if (stageMount && (stageMount.lastPassView !== chatRoot || stageMount.lastPassConversationId !== currentId)) {
+    syncAll(true);
+  }
+
+  const viewportElement = chatRoot.querySelector?.('[data-testid="autoscroll-viewport"]');
+  if (viewportElement) {
+    const viewportHeightPx = Math.round(viewportElement.scrollHeight || 0);
+    const childCount = viewportElement.children ? viewportElement.children.length : 0;
+    const hasVisibleText = (viewportElement.textContent || '').trim().length > 0;
+    const hasRenderedContent = hasVisibleText || viewportHeightPx > (viewportElement.clientHeight || 0) + 8 || childCount > 1;
+    if (hasRenderedContent) {
+      if (checkMetricsStability(viewportHeightPx, childCount)) {
+        syncAll(true);
+        return true;
+      }
+      return false;
+    }
+  }
+
+  const hasComposerReady = Boolean(chatRoot.querySelector?.('[data-testid="agent-input-box"], .surface-composer-card'));
+  if (elapsedMs >= VIEW_TRANSITION_FALLBACK_READY_MS && hasComposerReady) {
+    syncAll(true);
+    return true;
+  }
+  return false;
+}
+
+function isCustomPageTargetReady(elapsedMs) {
+  const pageHost = document.querySelector('.ag-cr-sidebar-page-host');
+  if (!pageHost?.isConnected) return false;
+  if (viewTransitionState.targetPageId && pageHost.getAttribute('data-ag-cr-page') !== viewTransitionState.targetPageId) {
+    return false;
+  }
+
+  const mountElement = pageHost.querySelector('.ag-cr-sidebar-page-mount') || pageHost;
+  const textLength = (mountElement.textContent || '').trim().length;
+  const scrollHeightPx = Math.round(mountElement.scrollHeight || 0);
+  const childCount = mountElement.childElementCount || 0;
+  if (textLength === 0 && childCount === 0) return false;
+
+  if (checkMetricsStability(scrollHeightPx, textLength)) {
+    return true;
+  }
+  return elapsedMs >= VIEW_TRANSITION_TAB_FALLBACK_READY_MS;
+}
+
+function isNativeTabTargetReady(elapsedMs) {
+  if (document.querySelector('.ag-cr-sidebar-page-host')) return false;
+  if (ctx.dom.findVisibleChatRoot() || ctx.dom.findVisibleHomeRoot()) return false;
+
+  const stageRoot = viewTransitionState.stageRoot?.isConnected
+    ? viewTransitionState.stageRoot
+    : resolveTransitionStageRoot();
+  const sheetElement = findNativeSheetContentTarget(stageRoot);
+  if (!sheetElement?.isConnected) return false;
+
+  const textSnippet = (sheetElement.textContent || '').trim().slice(0, 120);
+  const routeChanged = (location.pathname || '') !== viewTransitionState.sourcePathname;
+  const contentChanged = Boolean(textSnippet) && textSnippet !== viewTransitionState.sourceSheetTextSig;
+  const leftOverlayOrChat = viewTransitionState.sourceHadCustomPage || viewTransitionState.sourceKind === 'chat' || viewTransitionState.sourceKind === 'home';
+  if (!routeChanged && !contentChanged && !leftOverlayOrChat && elapsedMs < VIEW_TRANSITION_TAB_FALLBACK_READY_MS) {
+    return false;
+  }
+
+  const scrollHeightPx = Math.round(sheetElement.scrollHeight || 0);
+  const textLength = (sheetElement.textContent || '').trim().length;
+  if (textLength > 0 && checkMetricsStability(scrollHeightPx, textLength)) {
+    return true;
+  }
+  return elapsedMs >= VIEW_TRANSITION_TAB_FALLBACK_READY_MS && textLength > 0;
+}
+
+// Ждёт стабилизации DOM новой вкладки внутри updateCallback View Transition.
 // ВАЖНО: используем setTimeout (а не rAF), так как Chromium приостанавливает rAF во время ожидания updateCallback.
-function waitForTargetChatReady(expectedSequenceId) {
+function waitForTargetTabReady(expectedSequenceId) {
   return new Promise((resolve) => {
     const pollTargetReadiness = () => {
       viewTransitionState.waitTimerId = 0;
@@ -6242,66 +6764,19 @@ function waitForTargetChatReady(expectedSequenceId) {
         return;
       }
 
-      const targetId = viewTransitionState.targetConversationId;
-      const currentId = ctx.state.getActiveConversationId();
-      let liveRow = viewTransitionState.targetRowElement?.isConnected ? viewTransitionState.targetRowElement : null;
-      if (!liveRow && targetId) {
-        liveRow = document.querySelector(`[data-testid="conversation-row-sidebar"][data-cascade-id="${CSS.escape(targetId)}"]`);
+      let isReady = false;
+      if (viewTransitionState.targetKind === 'chat') {
+        isReady = isChatTargetReady(elapsedMs);
+      } else if (viewTransitionState.targetKind === 'custom-page') {
+        isReady = isCustomPageTargetReady(elapsedMs);
+      } else {
+        isReady = isNativeTabTargetReady(elapsedMs);
       }
 
-      const isRowSelected = Boolean(
-        liveRow && (
-          liveRow.getAttribute('data-selected') === 'true' ||
-          liveRow.getAttribute('aria-current') === 'page' ||
-          liveRow.getAttribute('aria-selected') === 'true'
-        )
-      );
-      if (currentId !== targetId && !isRowSelected) {
-        viewTransitionState.waitTimerId = setTimeout(pollTargetReadiness, VIEW_TRANSITION_POLL_INTERVAL_MS);
-        return;
-      }
-
-      const chatRoot = ctx.dom.findVisibleChatRoot();
-      if (!chatRoot) {
-        viewTransitionState.waitTimerId = setTimeout(pollTargetReadiness, VIEW_TRANSITION_POLL_INTERVAL_MS);
-        return;
-      }
-
-      if (stageMount && (stageMount.lastPassView !== chatRoot || stageMount.lastPassConversationId !== currentId)) {
-        syncAll(true);
-      }
-
-      const viewportElement = chatRoot.querySelector?.('[data-testid="autoscroll-viewport"]');
-      if (viewportElement) {
-        const viewportHeightPx = Math.round(viewportElement.scrollHeight || 0);
-        const childCount = viewportElement.children ? viewportElement.children.length : 0;
-        const hasVisibleText = (viewportElement.textContent || '').trim().length > 0;
-        const hasRenderedContent = hasVisibleText || viewportHeightPx > (viewportElement.clientHeight || 0) + 8 || childCount > 1;
-        if (hasRenderedContent) {
-          if (viewportHeightPx === viewTransitionState.lastViewportHeightPx && childCount === viewTransitionState.lastViewportChildCount) {
-            viewTransitionState.stableFrameCount += 1;
-          } else {
-            viewTransitionState.lastViewportHeightPx = viewportHeightPx;
-            viewTransitionState.lastViewportChildCount = childCount;
-            viewTransitionState.stableFrameCount = 0;
-          }
-          if (viewTransitionState.stableFrameCount >= VIEW_TRANSITION_STABLE_FRAMES_REQUIRED) {
-            syncAll(true);
-            resolve();
-            return;
-          }
-          viewTransitionState.waitTimerId = setTimeout(pollTargetReadiness, VIEW_TRANSITION_POLL_INTERVAL_MS);
-          return;
-        }
-      }
-
-      const hasComposerReady = Boolean(chatRoot.querySelector?.('[data-testid="agent-input-box"], .surface-composer-card'));
-      if (elapsedMs >= VIEW_TRANSITION_FALLBACK_READY_MS && hasComposerReady) {
-        syncAll(true);
+      if (isReady) {
         resolve();
         return;
       }
-
       viewTransitionState.waitTimerId = setTimeout(pollTargetReadiness, VIEW_TRANSITION_POLL_INTERVAL_MS);
     };
 
@@ -6309,78 +6784,34 @@ function waitForTargetChatReady(expectedSequenceId) {
   });
 }
 
-// Находит контейнер самого чата строго ВНЕ холста живого огня, чтобы боковой огонь не замирал в снимке VT
-function findViewTransitionContentTarget(mount, preferredChatRoot) {
-  if (!mount?.root?.isConnected || !mount.host) return null;
-
-  let chatElement = null;
-  if (preferredChatRoot?.isConnected && mount.root.contains(preferredChatRoot)) {
-    chatElement = preferredChatRoot;
-  } else if (mount.chatRoot?.isConnected && mount.root.contains(mount.chatRoot)) {
-    chatElement = mount.chatRoot;
-  } else {
-    chatElement = ctx.dom.findVisibleChatRoot();
-  }
-
-  if (chatElement && chatElement.isConnected && chatElement !== mount.host && !chatElement.contains(mount.host)) {
-    return chatElement;
-  }
-
-  const scopeElement = (chatElement && chatElement.isConnected) ? chatElement : mount.root;
-  let bestElement = null;
-  let bestAreaPx = 0;
-  const children = scopeElement.children || [];
-  for (let childIndex = 0; childIndex < children.length; childIndex += 1) {
-    const childElement = children[childIndex];
-    if (!childElement || childElement === mount.host || childElement.contains(mount.host) || childElement.hasAttribute?.('data-ag-cr-owned')) {
-      continue;
-    }
-    const childRect = childElement.getBoundingClientRect?.();
-    const areaPx = childRect ? (childRect.width * childRect.height) : 0;
-    if (areaPx > bestAreaPx) {
-      bestAreaPx = areaPx;
-      bestElement = childElement;
-    }
-  }
-  return bestElement;
+function assignPendingTransitionTarget(switchTarget) {
+  viewTransitionState.targetKind = switchTarget.kind;
+  viewTransitionState.targetKey = switchTarget.key;
+  viewTransitionState.targetPageId = switchTarget.pageId || '';
+  viewTransitionState.targetTabId = switchTarget.tabId || '';
+  viewTransitionState.targetRowElement = switchTarget.rowElement || null;
+  viewTransitionState.targetConversationId = switchTarget.conversationId || '';
+  viewTransitionState.clickTargetElement = switchTarget.clickTargetElement || switchTarget.element || null;
+  viewTransitionState.waitStartedAtMs = performance.now();
+  viewTransitionState.stableFrameCount = 0;
+  viewTransitionState.lastViewportHeightPx = -1;
+  viewTransitionState.lastViewportChildCount = -1;
 }
 
-function bindViewTransitionTarget(nextElement) {
-  if (viewTransitionState.targetElement && viewTransitionState.targetElement !== nextElement) {
-    try {
-      viewTransitionState.targetElement.removeAttribute('data-ag-cr-pe-vt-target');
-    } catch {
-      // Предыдущий элемент чата мог уже быть размонтирован
-    }
-  }
-  viewTransitionState.targetElement = nextElement || null;
-  if (nextElement?.isConnected) {
-    try {
-      nextElement.setAttribute('data-ag-cr-pe-vt-target', '1');
-    } catch {
-      // Целевой узел безопасно пропускается при внезапном демонтаже
-    }
-  }
-}
-
-// Запускает прямой View Transition при переключении чата: держит чат A, пока чат B не готов, затем запускает волну
-function beginChatSwitchTransition(rowElement, targetConversationId, clickTargetElement) {
-  const initialTarget = findViewTransitionContentTarget(stageMount, stageMount?.chatRoot);
-  if (!initialTarget || typeof document.startViewTransition !== 'function') {
-    dispatchLiveSwitchClick(rowElement, targetConversationId, clickTargetElement);
+// Запускает прямой View Transition при переключении вкладки: держит старую вкладку,
+// пока новая не стабилизируется, затем проводит 4x4 Bayer-волну сверху вниз
+function beginTabSwitchTransition(switchTarget, currentTab) {
+  const stageRoot = resolveTransitionStageRoot();
+  const initialTarget = findViewTransitionContentTarget(stageRoot, currentTab.kind, stageMount?.chatRoot);
+  if (!stageRoot || !initialTarget || typeof document.startViewTransition !== 'function') {
+    dispatchLiveSwitchClick(switchTarget);
     return;
   }
 
-  // Если пользователь кликнул чат C, пока чат A ещё ждёт загрузки чата B — перенаправляем в том же переходе
+  // Если пользователь кликнул вкладку C, пока вкладка A ещё ждёт загрузки вкладки B — перенаправляем в том же переходе
   if (viewTransitionState.isActive && viewTransitionState.isWaitingForTarget) {
-    viewTransitionState.targetRowElement = rowElement;
-    viewTransitionState.targetConversationId = targetConversationId;
-    viewTransitionState.clickTargetElement = clickTargetElement || rowElement;
-    viewTransitionState.waitStartedAtMs = performance.now();
-    viewTransitionState.stableFrameCount = 0;
-    viewTransitionState.lastViewportHeightPx = -1;
-    viewTransitionState.lastViewportChildCount = -1;
-    dispatchLiveSwitchClick(rowElement, targetConversationId, clickTargetElement);
+    assignPendingTransitionTarget(switchTarget);
+    dispatchLiveSwitchClick(switchTarget);
     return;
   }
 
@@ -6389,54 +6820,63 @@ function beginChatSwitchTransition(rowElement, targetConversationId, clickTarget
   }
 
   ensureFireWaveCss();
-  // Убеждаемся, что слой волны скрыт до захвата снимка чата A (чтобы не создавался старый снимок волны)
+  // Убеждаемся, что слой волны скрыт до захвата снимка исходной вкладки
   hideFireWaveOverlay(false);
 
   const sequenceId = ++viewTransitionState.sequenceId;
+  const isSourceLiveFireView = currentTab.kind === 'chat' || currentTab.kind === 'home';
+  const isSourceOpaque = !isSourceLiveFireView;
+
   viewTransitionState.isActive = true;
   viewTransitionState.isWaitingForTarget = true;
-  viewTransitionState.targetRowElement = rowElement;
-  viewTransitionState.targetConversationId = targetConversationId;
-  viewTransitionState.clickTargetElement = clickTargetElement || rowElement;
-  viewTransitionState.sourceIsRunning = Boolean(stageMount && stageMount.targetIntensity > 0.25);
-  viewTransitionState.sourceModelTier = stageMount ? stageMount.modelTier : MODEL_TIER_MEDIUM;
-  viewTransitionState.waitStartedAtMs = performance.now();
-  viewTransitionState.stableFrameCount = 0;
-  viewTransitionState.lastViewportHeightPx = -1;
-  viewTransitionState.lastViewportChildCount = -1;
+  viewTransitionState.stageRoot = stageRoot;
+  viewTransitionState.sourceKind = currentTab.kind;
+  viewTransitionState.sourcePathname = location.pathname || '';
+  viewTransitionState.sourceHadCustomPage = currentTab.kind === 'custom-page';
+  viewTransitionState.sourceSheetTextSig = (initialTarget.textContent || '').trim().slice(0, 120);
+  viewTransitionState.keepStageVisibleDuringTransition = isSourceLiveFireView && switchTarget.kind !== 'chat';
+  viewTransitionState.sourceIsRunning = Boolean(currentTab.kind === 'chat' && stageMount && stageMount.targetIntensity > 0.25);
+  viewTransitionState.sourceModelTier = (currentTab.kind === 'chat' && stageMount) ? stageMount.modelTier : MODEL_TIER_MEDIUM;
+  assignPendingTransitionTarget(switchTarget);
 
   document.documentElement.setAttribute('data-ag-cr-pe-vt', '1');
-  bindViewTransitionTarget(initialTarget);
+  bindViewTransitionTarget(initialTarget, isSourceOpaque);
 
   try {
     const viewTransition = document.startViewTransition(async () => {
       if (isDisposed || viewTransitionState.sequenceId !== sequenceId) return;
-      const didDispatch = dispatchLiveSwitchClick(
-        viewTransitionState.targetRowElement,
-        viewTransitionState.targetConversationId,
-        viewTransitionState.clickTargetElement
-      );
+      const didDispatch = dispatchLiveSwitchClick(switchTarget);
       if (!didDispatch) return;
 
-      await waitForTargetChatReady(sequenceId);
+      await waitForTargetTabReady(sequenceId);
       viewTransitionState.isWaitingForTarget = false;
 
       if (!isDisposed && viewTransitionState.sequenceId === sequenceId) {
-        // Обязательно досинхронизируем состояние целевого чата (интенсивность и модель),
-        // чтобы палитра перехода точно знала, активен ли чат B и на какой он ступени перегрева.
-        syncAll(true);
-        const nextChatRoot = ctx.dom.findVisibleChatRoot();
+        const nextStageRoot = resolveTransitionStageRoot() || stageRoot;
+        viewTransitionState.stageRoot = nextStageRoot;
+
+        // Досинхронизируем сцену при входе в чат, чтобы боковой огонь и палитра перегрева были готовы до старта волны
+        if (viewTransitionState.targetKind === 'chat') {
+          syncAll(true);
+        }
+        const nextChatRoot = viewTransitionState.targetKind === 'chat' ? ctx.dom.findVisibleChatRoot() : null;
         if (stageMount && nextChatRoot) {
           syncViewTransparency(stageMount, nextChatRoot);
         }
-        const nextTarget = findViewTransitionContentTarget(stageMount, nextChatRoot);
+
+        const nextTarget = findViewTransitionContentTarget(nextStageRoot, viewTransitionState.targetKind, nextChatRoot);
+        const isNextOpaque = viewTransitionState.targetKind !== 'chat';
         if (nextTarget) {
-          bindViewTransitionTarget(nextTarget);
+          bindViewTransitionTarget(nextTarget, isNextOpaque);
         }
+
         // Показываем и помечаем Top-Layer холст волны до завершения updateCallback,
-        // чтобы Chromium поместил его в ::view-transition-new(ag-cr-pe-wave) ПОВЕРХ обоих чатов
-        prepareLiveFireWaveLayer(stageMount, nextTarget || initialTarget);
-        await new Promise((resolve) => setTimeout(resolve, VIEW_TRANSITION_POLL_INTERVAL_MS));
+        // чтобы Chromium поместил его в ::view-transition-new(ag-cr-pe-wave) ПОВЕРХ обеих вкладок
+        prepareLiveFireWaveLayer(nextStageRoot, nextTarget || initialTarget, viewTransitionState.targetKind);
+        const settleDelayMs = (viewTransitionState.targetKind === 'chat' && !isSourceLiveFireView)
+          ? VIEW_TRANSITION_POLL_INTERVAL_MS * 2
+          : VIEW_TRANSITION_POLL_INTERVAL_MS;
+        await new Promise((resolve) => setTimeout(resolve, settleDelayMs));
       }
     });
 
@@ -6454,22 +6894,78 @@ function beginChatSwitchTransition(rowElement, targetConversationId, clickTarget
 
     const finishCleanup = () => {
       if (viewTransitionState.sequenceId !== sequenceId) return;
+      const completedTargetKind = viewTransitionState.targetKind;
       viewTransitionState.isActive = false;
       viewTransitionState.isWaitingForTarget = false;
       viewTransitionState.transition = null;
-      viewTransitionState.targetRowElement = null;
-      viewTransitionState.targetConversationId = '';
-      viewTransitionState.clickTargetElement = null;
+      resetViewTransitionTargets();
       hideFireWaveOverlay(false);
       clearViewTransitionAttributes(null);
+      if (completedTargetKind === 'native-tab' && stageMount) {
+        // Сразу снимаем прозрачность листа и гасим фоновый огонь чата после входа на Плагины/Автоматизации
+        if (stageMount.lastPassView !== null) {
+          stageMount.lastPassView = null;
+          syncViewTransparency(stageMount, null);
+        }
+        pushStageState(stageMount, stageMount.mode, 0.0, false, stageMount.modelTier);
+        stageMount.lastSeenActiveAtMs = 0;
+      }
       if (!isDisposed) syncAll(true);
     };
     viewTransition.finished.then(finishCleanup, finishCleanup);
   } catch {
     // При отказе startViewTransition выполняем обычный мгновенный переход без задержки
     cancelChatSwitchTransition();
-    dispatchLiveSwitchClick(rowElement, targetConversationId, clickTargetElement);
+    dispatchLiveSwitchClick(switchTarget);
   }
+}
+
+function isNativeNavButtonActive(buttonElement) {
+  if (!buttonElement?.isConnected) return false;
+  if (
+    buttonElement.getAttribute('aria-current') === 'page' ||
+    buttonElement.getAttribute('data-selected') === 'true' ||
+    buttonElement.getAttribute('data-active') === 'true' ||
+    buttonElement.classList?.contains?.('active')
+  ) {
+    return true;
+  }
+  try {
+    return parseCssAlpha(getComputedStyle(buttonElement).backgroundColor) >= 0.08;
+  } catch {
+    // Отсоединённый узел не может быть активной вкладкой
+    return false;
+  }
+}
+
+// Определяет текущую открытую вкладку в правой рабочей области
+function resolveCurrentTabIdentity() {
+  const customPageHost = document.querySelector('.ag-cr-sidebar-page-host');
+  if (customPageHost?.isConnected) {
+    const pageId = customPageHost.getAttribute('data-ag-cr-page') || '';
+    return { kind: 'custom-page', key: `custom:${pageId}`, pageId };
+  }
+
+  if (ctx.dom.findVisibleChatRoot()) {
+    const conversationId = ctx.state.getActiveConversationId() || '';
+    return { kind: 'chat', key: `chat:${conversationId}`, conversationId };
+  }
+
+  const homeRoot = ctx.dom.findVisibleHomeRoot();
+  if (homeRoot) {
+    return { kind: 'home', key: 'home' };
+  }
+
+  const pathname = String(location.pathname || '').toLowerCase();
+  const pluginsButton = document.querySelector('[data-testid="plugins-button"]');
+  const automationsButton = document.querySelector('[data-testid="automations-button"]');
+  if (/^\/(?:customizations|plugins)\b/.test(pathname) || isNativeNavButtonActive(pluginsButton)) {
+    return { kind: 'native-tab', key: 'native:plugins', tabId: 'plugins' };
+  }
+  if (/^\/automations\b/.test(pathname) || isNativeNavButtonActive(automationsButton)) {
+    return { kind: 'native-tab', key: 'native:automations', tabId: 'automations' };
+  }
+  return { kind: 'native-tab', key: `native:${pathname || 'unknown'}`, tabId: '' };
 }
 
 function findSwitchableSidebarRow(targetElement) {
@@ -6491,10 +6987,91 @@ function findSwitchableSidebarRow(targetElement) {
   if (!conversationId) return null;
 
   return {
+    kind: 'chat',
+    key: `chat:${conversationId}`,
     rowElement,
+    element: rowElement,
     conversationId,
     clickTargetElement: targetElement.closest?.('a[href]') || rowElement.querySelector?.('a[href]') || rowElement,
   };
+}
+
+// Распознаёт клики по переключаемым вкладкам сайдбара (чаты, Автоматизации, Плагины и кастомные страницы модов),
+// строго исключая «Новый разговор» и «Настройки»
+function findSwitchableSidebarTarget(targetElement) {
+  if (!targetElement || targetElement.nodeType !== 1) return null;
+
+  // Исключаем «Настройки», нижний док и «Новый разговор» (в том числе создание чата в проекте)
+  if (
+    targetElement.closest?.(
+      '[data-testid="new-conversation-button"], [data-testid="settings-button"], .ag-cr-sidebar-footer-host'
+    )
+  ) {
+    return null;
+  }
+
+  const customPageButton = targetElement.closest?.('.ag-cr-sidebar-page-btn[data-ag-cr-sidebar-page]');
+  if (customPageButton?.isConnected) {
+    const pageId = customPageButton.getAttribute('data-ag-cr-sidebar-page') || '';
+    if (!pageId) return null;
+    return {
+      kind: 'custom-page',
+      key: `custom:${pageId}`,
+      pageId,
+      element: customPageButton,
+      clickTargetElement: customPageButton,
+    };
+  }
+
+  const chatRowTarget = findSwitchableSidebarRow(targetElement);
+  if (chatRowTarget) {
+    return chatRowTarget;
+  }
+
+  const sidebarElement = ctx.dom.findSidebar?.() || document.querySelector('[data-testid="sidebar-split"] > :first-child');
+  if (!sidebarElement || !sidebarElement.contains(targetElement)) {
+    return null;
+  }
+
+  const navButton = targetElement.closest?.('button, a, [role="button"]');
+  if (!navButton?.isConnected || !sidebarElement.contains(navButton)) {
+    return null;
+  }
+
+  const testId = navButton.getAttribute('data-testid') || '';
+  const href = navButton.getAttribute('href') || '';
+  const labelText = String(navButton.textContent || navButton.getAttribute('aria-label') || '').trim();
+
+  if (
+    href === '/' ||
+    href.startsWith('/?') ||
+    SIDEBAR_NEW_CONVO_LABEL_RE.test(labelText) ||
+    SIDEBAR_SETTINGS_LABEL_RE.test(labelText)
+  ) {
+    return null;
+  }
+
+  if (testId === 'automations-button' || SIDEBAR_AUTOMATIONS_LABEL_RE.test(labelText)) {
+    return {
+      kind: 'native-tab',
+      key: 'native:automations',
+      tabId: 'automations',
+      element: navButton,
+      clickTargetElement: navButton,
+    };
+  }
+
+  if (testId === 'plugins-button' || href === '/customizations' || SIDEBAR_PLUGINS_LABEL_RE.test(labelText)) {
+    return {
+      kind: 'native-tab',
+      key: 'native:plugins',
+      tabId: 'plugins',
+      element: navButton,
+      clickTargetElement: navButton,
+    };
+  }
+
+  return null;
 }
 
 // ── 7.2. Левый сайдбар: слой эффектов, окклюзия sticky-заголовков и строки ─
@@ -7323,6 +7900,11 @@ function syncSidebarStates(isActiveChatRunning, activeModelTier, reduxState, mod
       isActiveChatRunning
     );
 
+    if (conversationId && nextState !== 'running' && (conversationId !== activeConversationId || !isActiveChatRunning)) {
+      runningTierByConversationId.delete(conversationId);
+      seenIdleConversationIds.add(conversationId);
+    }
+
     if (!nextState) {
       if (rowElement.hasAttribute('data-ag-cr-pe-state') || rowElement.hasAttribute('data-ag-cr-pe-overheat')) {
         rowElement.removeAttribute('data-ag-cr-pe-state');
@@ -7587,7 +8169,7 @@ function maybeSyncTurnRail(chatRoot, nowPerfMs, isForced) {
   }
 }
 
-function syncMountedStage(activeView, chatRoot, activeConversationId, activeModelTier, isStageCoveredByPage, nowMs, nowPerfMs, isForced) {
+function syncMountedStage(activeView, chatRoot, activeConversationId, activeModelTier, isActiveChatRunning, isStageCoveredByPage, nowMs, nowPerfMs, isForced) {
   const nextMode = chatRoot ? 'chat' : 'home';
   const stageRoot = ctx.dom.findPersistentStageRoot(activeView);
 
@@ -7602,19 +8184,15 @@ function syncMountedStage(activeView, chatRoot, activeConversationId, activeMode
     measureStageBounds(stageMount);
   }
 
-  if (!stageRoot) return false;
-
-  let isActiveChatRunning = false;
-  if (chatRoot) {
-    const isCachedComposer = stageMount?.composer?.isConnected && chatRoot.contains(stageMount.composer);
-    const composerElement = isCachedComposer
-      ? stageMount.composer
-      : chatRoot.querySelector?.('[data-testid="agent-input-box"], .surface-composer-card');
-    isActiveChatRunning = isCurrentChatRunning(chatRoot, composerElement);
-  }
+  if (!stageRoot) return;
 
   const targetIntensity = (chatRoot && isActiveChatRunning) ? 1.0 : 0.0;
-  const isStageVisible = !isStageCoveredByPage;
+  // При уходе из чата/Home на кастомную страницу держим огонь живым до конца 680 мс волны,
+  // чтобы пламя не пропадало под старым чатом раньше, чем его накроет волна
+  const keepLiveForTransition = Boolean(
+    viewTransitionState.isActive && viewTransitionState.keepStageVisibleDuringTransition
+  );
+  const isStageVisible = !isStageCoveredByPage || keepLiveForTransition;
 
   if (!stageMount) {
     stageMount = createStageMount(stageRoot, nextMode, activeView, chatRoot, targetIntensity, activeModelTier);
@@ -7650,7 +8228,6 @@ function syncMountedStage(activeView, chatRoot, activeConversationId, activeMode
   if (isStageVisible) {
     maybeSyncTurnRail(chatRoot, nowPerfMs, isForced);
   }
-  return isActiveChatRunning;
 }
 
 // Единая точка синхронизации фоновой сцены, перегрева, Turn Rail и левого сайдбара
@@ -7675,21 +8252,48 @@ function syncAll(isForced) {
 
   const activeConversationId = ctx.state.getActiveConversationId();
   const reduxState = ctx.state.getReduxState?.() || null;
+  const summaryMaps = ctx.state.getTrajectorySummaries();
   const modelLookup = buildReduxModelLookup(reduxState);
-  const activeModelTier = readActiveModelTier(activeView, reduxState, modelLookup, activeConversationId);
   const nowMs = Date.now();
   const nowPerfMs = performance.now();
 
+  let isActiveChatRunning = false;
+  if (chatRoot) {
+    const isCachedComposer = stageMount?.composer?.isConnected && chatRoot.contains(stageMount.composer);
+    const composerElement = isCachedComposer
+      ? stageMount.composer
+      : chatRoot.querySelector?.('[data-testid="agent-input-box"], .surface-composer-card');
+    isActiveChatRunning = isCurrentChatRunning(chatRoot, composerElement);
+  }
+
+  const selectedModelTier = readActiveModelTier(activeView, reduxState, modelLookup, activeConversationId);
+  const activeSummary = activeConversationId ? getSummaryForConversationId(summaryMaps, activeConversationId) : null;
+  const serverRunningLabel = isActiveChatRunning
+    ? resolveServerRunningModelLabel(reduxState, modelLookup, activeConversationId, activeSummary)
+    : '';
+  const serverRunningTier = serverRunningLabel ? classifyModelTier(serverRunningLabel) : -1;
+  const activeModelTier = chatRoot
+    ? reconcileConversationRunningTier({
+        conversationId: activeConversationId,
+        isRunning: isActiveChatRunning,
+        selectedTier: selectedModelTier,
+        serverRunningTier,
+        nowMs,
+      })
+    : selectedModelTier;
+
+  pruneFinishedRunningTiers(summaryMaps, activeConversationId, isActiveChatRunning);
+
   const isStageWanted = Boolean((chatRoot && settings.chatFireEnabled) || homeRoot);
   const isChatFireDisabled = Boolean(chatRoot && !settings.chatFireEnabled);
-  let isActiveChatRunning = false;
 
   if (activeView && isStageWanted) {
-    isActiveChatRunning = syncMountedStage(
+    syncMountedStage(
       activeView,
       chatRoot,
       activeConversationId,
       activeModelTier,
+      isActiveChatRunning,
       isStageCoveredByPage,
       nowMs,
       nowPerfMs,
@@ -7700,8 +8304,17 @@ function syncAll(isForced) {
     turnRailState.lastRootElement = null;
     turnRailState.lastSyncAtMs = 0;
 
-    // Не сносим сцену мгновенно во время перехода между чатами, чтобы боковой огонь не мигал
-    const isGraceExpired = !viewTransitionState.isActive && (nowMs - stageMount.lastSeenActiveAtMs > CHAT_SWITCH_GRACE_MS);
+    // Не сносим сцену мгновенно во время перехода между чатами, чтобы боковой огонь не мигал;
+    // но на нативных нечатовых вкладках (Плагины/Автоматизации) после окончания волны скрываем сразу
+    const isOnNativeNonChatTab = (
+      /^\/(?:customizations|plugins|automations)\b/i.test(String(location.pathname || '')) ||
+      isNativeNavButtonActive(document.querySelector('[data-testid="plugins-button"]')) ||
+      isNativeNavButtonActive(document.querySelector('[data-testid="automations-button"]'))
+    );
+    const isGraceExpired = !viewTransitionState.isActive && (
+      isOnNativeNonChatTab ||
+      (nowMs - stageMount.lastSeenActiveAtMs > CHAT_SWITCH_GRACE_MS)
+    );
     if (isChatFireDisabled || isGraceExpired) {
       if (!stageMount.root.isConnected || !stageMount.host.isConnected || isChatFireDisabled) {
         destroyStageMount();
@@ -7714,8 +8327,6 @@ function syncAll(isForced) {
       }
     }
   } else if (chatRoot) {
-    const composerElement = chatRoot.querySelector?.('[data-testid="agent-input-box"], .surface-composer-card');
-    isActiveChatRunning = isCurrentChatRunning(chatRoot, composerElement);
     if (!isStageCoveredByPage) {
       maybeSyncTurnRail(chatRoot, nowPerfMs, isForced);
     }
@@ -7805,11 +8416,44 @@ ctx.addEventListener(window, 'focus', () => {
   }
 });
 
-ctx.addEventListener(document, 'click', (clickEvent) => {
+// Фиксирует выбранную модель в момент отправки сообщения (Enter или клик Send),
+// чтобы даже мгновенная смена модели сразу после отправки не сбила тир запущенного хода
+function captureComposerLaunchModelTier() {
+  if (isDisposed || !settings.overheatEnabled) return;
+  const activeConversationId = ctx.state.getActiveConversationId();
+  const chatRoot = ctx.dom.findVisibleChatRoot();
+  const activeView = chatRoot || ctx.dom.findVisibleHomeRoot();
+  const reduxState = ctx.state.getReduxState?.() || null;
+  const modelLookup = buildReduxModelLookup(reduxState);
+  const selectedTier = readActiveModelTier(activeView, reduxState, modelLookup, activeConversationId);
+  recordPendingLaunchTier(activeConversationId || HOME_CONVERSATION_KEY, selectedTier, Date.now());
+}
+
+ctx.addEventListener(document, 'keydown', (keyEvent) => {
+  if (
+    isDisposed ||
+    keyEvent.key !== 'Enter' ||
+    keyEvent.shiftKey ||
+    keyEvent.ctrlKey ||
+    keyEvent.metaKey ||
+    keyEvent.altKey ||
+    keyEvent.isComposing
+  ) {
+    return;
+  }
+  const targetElement = keyEvent.target;
+  if (!targetElement?.closest?.('[data-testid="agent-input-box"], .surface-composer-card')) {
+    return;
+  }
+  captureComposerLaunchModelTier();
+}, { capture: true });
+
+// Перехватываем клик по переключаемым вкладкам сайдбара на фазе capture окна (window),
+// строго РАНЬШЕ обработчика core.js на document, чтобы кастомная страница не закрылась до снимка View Transition
+ctx.addEventListener(window, 'click', (clickEvent) => {
   if (isDisposed) return;
 
-  // Перехватываем обычный клик пользователя по другому чату в сайдбаре для плавной волны перехода
-  const canInterceptChatSwitch = (
+  const canInterceptTabSwitch = (
     settings.chatTransitionEnabled !== false &&
     clickEvent.isTrusted &&
     !shouldBypassSwitchClick &&
@@ -7819,27 +8463,41 @@ ctx.addEventListener(document, 'click', (clickEvent) => {
     !clickEvent.shiftKey &&
     !clickEvent.altKey &&
     !ctx.state.isMotionReduced() &&
-    stageMount?.root?.isConnected &&
-    stageMount.mode === 'chat' &&
-    !document.querySelector('.ag-cr-sidebar-page-host, [role="dialog"][aria-modal="true"]')
+    !document.querySelector('[role="dialog"][aria-modal="true"]')
   );
-  if (canInterceptChatSwitch) {
-    const switchTarget = findSwitchableSidebarRow(clickEvent.target);
-    if (switchTarget) {
-      const currentConversationId = ctx.state.getActiveConversationId();
-      const isDifferentChat = Boolean(currentConversationId) && switchTarget.conversationId !== currentConversationId;
-      const isChangingPending = viewTransitionState.isActive && switchTarget.conversationId !== viewTransitionState.targetConversationId;
-      if (isDifferentChat || isChangingPending) {
-        clickEvent.preventDefault();
-        clickEvent.stopPropagation();
-        beginChatSwitchTransition(
-          switchTarget.rowElement,
-          switchTarget.conversationId,
-          switchTarget.clickTargetElement
-        );
-        return;
-      }
-    }
+  if (!canInterceptTabSwitch) return;
+
+  const switchTarget = findSwitchableSidebarTarget(clickEvent.target);
+  if (!switchTarget) return;
+
+  const currentTab = resolveCurrentTabIdentity();
+  // Переход с экрана Home («Новый разговор») в чат сохраняет штатную арочную волну Home
+  if (currentTab.kind === 'home' && switchTarget.kind === 'chat') {
+    return;
+  }
+
+  const isDifferentTab = Boolean(switchTarget.key) && switchTarget.key !== currentTab.key;
+  const isChangingPending = viewTransitionState.isActive && switchTarget.key !== viewTransitionState.targetKey;
+  if (!isDifferentTab && !isChangingPending) return;
+
+  clickEvent.preventDefault();
+  clickEvent.stopPropagation();
+  clickEvent.stopImmediatePropagation();
+  beginTabSwitchTransition(switchTarget, currentTab);
+}, { capture: true });
+
+ctx.addEventListener(document, 'click', (clickEvent) => {
+  if (isDisposed) return;
+
+  const clickedSendButton = clickEvent.target?.closest?.(
+    'button[data-testid="send-button"], button[data-testid="input-send-button"], button[type="submit"], button[aria-label*="Send" i], button[aria-label*="Отправ" i]'
+  );
+  if (
+    clickedSendButton &&
+    !clickedSendButton.disabled &&
+    clickedSendButton.closest?.('[data-testid="agent-input-box"], .surface-composer-card')
+  ) {
+    captureComposerLaunchModelTier();
   }
 
   if (!settings.overheatEnabled) return;
@@ -7911,5 +8569,8 @@ ctx.onDispose(() => {
   seenRunningIds.clear();
   recentlyDoneIds.clear();
   knownTierByConversationId.clear();
+  runningTierByConversationId.clear();
+  seenIdleConversationIds.clear();
+  pendingLaunchByConversationId.clear();
   turnRailState.lastRootElement = null;
 });

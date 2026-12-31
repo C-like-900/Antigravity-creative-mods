@@ -187,6 +187,24 @@ html[data-ag-cr-mod-pixel-ember="1"][data-ag-cr-pe-vt="1"] [data-ag-cr-pe-vt-tar
   view-transition-name: ag-cr-pe-stage !important;
 }
 
+/* Для нечатовых вкладок (Автоматизации, Плагины, кастомные страницы) гарантируем
+   непрозрачную подложку в снимке перехода, чтобы боковой огонь не просвечивал сквозь них */
+html[data-ag-cr-mod-pixel-ember="1"][data-ag-cr-pe-vt="1"] [data-ag-cr-pe-vt-target="1"][data-ag-cr-pe-vt-opaque="1"]:not([data-browser-hole]) {
+  background-color: var(--background, #16120e) !important;
+  border-radius: var(--ag-cr-pe-vt-radius, 12px);
+}
+
+/* Во время перехода делаем внешнюю обёртку кастомной страницы прозрачной, оставляя
+   непрозрачными верхний отступ под titlebar и само тело .ag-cr-sidebar-page-body,
+   чтобы живой боковой огонь не гас раньше прохождения огненной волны */
+html[data-ag-cr-mod-pixel-ember="1"][data-ag-cr-pe-vt="1"] .ag-cr-sidebar-page-host {
+  background: transparent !important;
+}
+
+html[data-ag-cr-mod-pixel-ember="1"][data-ag-cr-pe-vt="1"] .ag-cr-sidebar-page-host .ag-cr-sidebar-page-spacer {
+  background: var(--shell, var(--background, #16120e)) !important;
+}
+
 /* Выносим живой холст вертикальной Bayer-волны в Top Layer строго ПОВЕРХ старого и нового чата,
    чтобы карточки сообщений и поле ввода никогда не вырезали из огненного градиента дырки */
 html[data-ag-cr-mod-pixel-ember="1"][data-ag-cr-pe-vt="1"] [data-ag-cr-pe-vt-wave="1"] {
@@ -278,18 +296,20 @@ html[data-ag-cr-mod-pixel-ember="1"] [data-testid="conversation-view"] .pointer-
 html[data-ag-cr-mod-pixel-ember="1"] .ag-cr-pe-scroll-fade {
   position: absolute !important;
   pointer-events: none !important;
-  z-index: 2 !important;
+  z-index: 5 !important;
   display: none;
   contain: strict;
 }
 
 html[data-ag-cr-mod-pixel-ember="1"] .ag-cr-pe-scroll-fade-top {
+  top: 1px !important;
   height: 28px !important;
   background: linear-gradient(to bottom, #16120e 0%, rgba(22, 18, 14, 0) 100%) !important;
 }
 
 html[data-ag-cr-mod-pixel-ember="1"] .ag-cr-pe-scroll-fade-bottom {
-  height: 34px !important;
+  bottom: 0 !important;
+  height: 32px !important;
   background: linear-gradient(to top, #16120e 0%, rgba(22, 18, 14, 0) 100%) !important;
 }
 

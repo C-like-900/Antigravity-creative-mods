@@ -1,7 +1,7 @@
 {
   "id": "pixel-ember",
   "name": "Pixel Ember",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "author": "Antigravity Creative",
   "description": "Живая пиксельная тема с физикой огня, искрами, умным сплит-режимом и горящими/перегорающими/тлеющими чатами в сайдбаре.",
   "icon": "icon.svg",
@@ -92,8 +92,8 @@
     {
       "key": "chatTransitionEnabled",
       "type": "toggle",
-      "label": "Огненный переход между чатами",
-      "description": "Плавная пиксельная волна огня при переключении между диалогами в сайдбаре.",
+      "label": "Огненный переход между вкладками",
+      "description": "Плавная пиксельная волна огня при переключении между чатами, Автоматизациями, Плагинами и страницами модов.",
       "default": true
     }
   ],
@@ -143,8 +143,8 @@
           "description": "Calm base flame while idle; scales with model effort while running, adding a purple overheat edge on Extra High."
         },
         "chatTransitionEnabled": {
-          "label": "Fire chat transition",
-          "description": "Smooth pixel fire wave when switching between conversations in the sidebar."
+          "label": "Fire tab transition",
+          "description": "Smooth pixel fire wave when switching between chats, Automations, Plugins, and custom mod pages."
         }
       }
     }
