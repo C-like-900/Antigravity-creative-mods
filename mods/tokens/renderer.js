@@ -92,7 +92,6 @@ const I18N = {
     navBreakdown: 'Модели и проекты',
     navHistory: 'История',
     refresh: 'Обновить',
-    themeBtn: 'Тема',
     langTitleAuto: (code) => `Язык: Авто (${code})`,
     langTitleManual: (code) => `Язык: ${code}`,
     subagentTitle: 'Сабагент',
@@ -124,6 +123,7 @@ const I18N = {
     reqs: (count) => `${count} запр.`,
     chats: (count) => `${count} чат.`,
     activeDays: (count) => `${count} акт. дн.`,
+    streakTitle: (days) => `Серия активности: ${days} дн. подряд`,
     vsYesterday: (deltaPct) => `${deltaPct >= 0 ? '+' : ''}${deltaPct}%`,
     peak: 'Пик',
     total: 'Всего',
@@ -136,7 +136,6 @@ const I18N = {
     hmWeeks: 'Недели',
     hmMonths: 'Месяцы',
     hmYears: 'Годы',
-    clickForDetails: 'Клик — чаты и модели',
     detailModels: 'Модели',
     detailChats: 'Диалоги',
     detailAccounts: 'Аккаунты',
@@ -145,7 +144,6 @@ const I18N = {
     peakAt: (hourNumber) => `Пик в ${String(hourNumber).padStart(2, '0')}:00`,
     modelsTitle: 'Модели',
     workspacesTitle: 'Проекты',
-    clickFilter: 'клик — фильтр',
     tabPeriods: 'По периодам',
     tabChats: 'Диалоги',
     searchChats: 'Поиск диалогов...',
@@ -161,24 +159,6 @@ const I18N = {
     unknownModel: 'Не указана',
     noData: 'Нет данных за выбранный период',
     loading: 'Загрузка статистики...',
-    themeModalTitle: 'Тема и цвета',
-    themeModalSub:
-      'По умолчанию мод подстраивается под активную тему Antigravity и Pixel Ember. Можно выбрать пресет или настроить цвета.',
-    presetAuto: 'Авто (Antigravity)',
-    presetEmber: 'Pixel Ember',
-    presetNeutral: 'Нейтральный',
-    presetLight: 'Светлый',
-    presetOcean: 'Океан',
-    presetEmerald: 'Изумруд',
-    presetAmethyst: 'Аметист',
-    customColors: 'Свои цвета',
-    colorAccent: 'Акцент',
-    colorBgPage: 'Фон',
-    colorBgSurface: 'Карточки',
-    colorTextMain: 'Текст',
-    colorBorder: 'Рамки',
-    themeReset: 'Сбросить (Авто)',
-    themeDone: 'Готово',
   },
   en: {
     title: 'Tokens',
@@ -186,7 +166,6 @@ const I18N = {
     navBreakdown: 'Models & Projects',
     navHistory: 'History',
     refresh: 'Refresh',
-    themeBtn: 'Theme',
     langTitleAuto: (code) => `Language: Auto (${code})`,
     langTitleManual: (code) => `Language: ${code}`,
     subagentTitle: 'Subagent',
@@ -218,6 +197,7 @@ const I18N = {
     reqs: (count) => `${count} reqs`,
     chats: (count) => `${count} chats`,
     activeDays: (count) => `${count} active d`,
+    streakTitle: (days) => `Activity streak: ${days} days in a row`,
     vsYesterday: (deltaPct) => `${deltaPct >= 0 ? '+' : ''}${deltaPct}%`,
     peak: 'Peak',
     total: 'Total',
@@ -230,7 +210,6 @@ const I18N = {
     hmWeeks: 'Weeks',
     hmMonths: 'Months',
     hmYears: 'Years',
-    clickForDetails: 'Click for chats & models',
     detailModels: 'Models',
     detailChats: 'Conversations',
     detailAccounts: 'Accounts',
@@ -239,7 +218,6 @@ const I18N = {
     peakAt: (hourNumber) => `Peak at ${String(hourNumber).padStart(2, '0')}:00`,
     modelsTitle: 'Models',
     workspacesTitle: 'Projects',
-    clickFilter: 'click to filter',
     tabPeriods: 'By period',
     tabChats: 'Conversations',
     searchChats: 'Search conversations...',
@@ -255,24 +233,6 @@ const I18N = {
     unknownModel: 'Unrecorded',
     noData: 'No data for the selected range',
     loading: 'Loading token stats...',
-    themeModalTitle: 'Theme & Colors',
-    themeModalSub:
-      'Adapts live to your Antigravity & Pixel Ember theme by default. Pick a preset or customize colors.',
-    presetAuto: 'Auto (Antigravity)',
-    presetEmber: 'Pixel Ember',
-    presetNeutral: 'Neutral',
-    presetLight: 'Light',
-    presetOcean: 'Ocean',
-    presetEmerald: 'Emerald',
-    presetAmethyst: 'Amethyst',
-    customColors: 'Custom colors',
-    colorAccent: 'Accent',
-    colorBgPage: 'Background',
-    colorBgSurface: 'Cards',
-    colorTextMain: 'Text',
-    colorBorder: 'Borders',
-    themeReset: 'Reset (Auto)',
-    themeDone: 'Done',
   },
 };
 
@@ -292,77 +252,10 @@ const REFRESH_ICON_SVG =
   '<polyline points="21 3 21 9 15 9"/>' +
   '</svg>';
 
-const PALETTE_ICON_SVG =
-  '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
-  '<circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/>' +
-  '<circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/>' +
-  '<circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/>' +
-  '<circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/>' +
-  '<path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/>' +
+const STREAK_ICON_SVG =
+  '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+  '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>' +
   '</svg>';
-
-const THEME_PRESETS = {
-  ember: {
-    scheme: 'dark',
-    bgPage: '#16120e',
-    bgSurface: '#1e1813',
-    textMain: '#fff2e5',
-    accent: '#fa8616',
-    border: '#4a3220',
-    seriesOutput: '#f9cc22',
-    seriesCache: '#d95b3c',
-  },
-  neutral: {
-    scheme: 'dark',
-    bgPage: '#111214',
-    bgSurface: '#181a1f',
-    textMain: '#eceef2',
-    accent: '#3b82f6',
-    border: '#2e333d',
-    seriesOutput: '#22c55e',
-    seriesCache: '#8b5cf6',
-  },
-  light: {
-    scheme: 'light',
-    bgPage: '#f6f7f9',
-    bgSurface: '#ffffff',
-    textMain: '#111827',
-    accent: '#ea580c',
-    border: '#d1d5db',
-    seriesOutput: '#ca8a04',
-    seriesCache: '#dc2626',
-  },
-  ocean: {
-    scheme: 'dark',
-    bgPage: '#0b111b',
-    bgSurface: '#111a28',
-    textMain: '#e8f1fb',
-    accent: '#0ea5e9',
-    border: '#22334c',
-    seriesOutput: '#34d399',
-    seriesCache: '#818cf8',
-  },
-  emerald: {
-    scheme: 'dark',
-    bgPage: '#0b1411',
-    bgSurface: '#111f1a',
-    textMain: '#e8f5ef',
-    accent: '#10b981',
-    border: '#1f3a30',
-    seriesOutput: '#facc15',
-    seriesCache: '#38bdf8',
-  },
-  amethyst: {
-    scheme: 'dark',
-    bgPage: '#120e1a',
-    bgSurface: '#1b1526',
-    textMain: '#f1ecfa',
-    accent: '#a855f7',
-    border: '#342848',
-    seriesOutput: '#f59e0b',
-    seriesCache: '#ec4899',
-  },
-};
 
 // Опорные точки градиента огненной тепловой карты (Pixel Ember): от тёмного угля до яркого жёлтого.
 const EMBER_HEAT_STOPS = [
@@ -382,26 +275,7 @@ const EMBER_HEAT_CSS_VARS = {
   '--heat-5': '#f9cc22',
 };
 
-const CUSTOM_CSS_VAR_NAMES = [
-  '--bg-page',
-  '--bg-surface',
-  '--bg-surface-hover',
-  '--bg-elevated',
-  '--text-main',
-  '--text-muted',
-  '--text-subtle',
-  '--border-subtle',
-  '--border-strong',
-  '--accent',
-  '--series-output',
-  '--series-cache',
-  '--heat-empty',
-  '--heat-1',
-  '--heat-2',
-  '--heat-3',
-  '--heat-4',
-  '--heat-5',
-];
+const EMBER_HEAT_VAR_NAMES = Object.keys(EMBER_HEAT_CSS_VARS);
 
 const SHADOW_CSS = `
 /* ── Базовые переменные и тема ───────────────────────────────────────────── */
@@ -464,6 +338,7 @@ const SHADOW_CSS = `
   height: 100%;
   overflow-y: auto;
   overflow-x: hidden;
+  scrollbar-gutter: stable both-edges;
   background: var(--bg-page);
   color: var(--text-main);
   font-family: var(--font-family);
@@ -536,6 +411,16 @@ const SHADOW_CSS = `
   align-items: center;
   justify-content: center;
   color: var(--accent);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.brand-icon-img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+  image-rendering: pixelated;
 }
 
 .brand h1 {
@@ -889,6 +774,15 @@ const SHADOW_CSS = `
   color: var(--ok-text);
 }
 
+.stat-streak {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
 .stat-value {
   font-size: 23px;
   font-weight: 700;
@@ -1133,12 +1027,6 @@ const SHADOW_CSS = `
   height: 1px;
   background: var(--border-subtle);
   margin: 5px 0;
-}
-
-.ft-note {
-  margin-top: 4px;
-  font-size: 10.5px;
-  color: var(--text-subtle);
 }
 
 /* ── Многоуровневая тепловая карта активности ────────────────────────────── */
@@ -1465,115 +1353,7 @@ const SHADOW_CSS = `
   font-size: 13px;
 }
 
-/* ── Модальное окно темы и уведомления (toast) ───────────────────────────── */
-.modal-backdrop {
-  position: absolute;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.58);
-  backdrop-filter: blur(4px);
-  z-index: 100;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-}
-
-.modal-card {
-  width: 100%;
-  max-width: 420px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-lg);
-  padding: 18px 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.5);
-}
-
-.modal-card h3 {
-  margin: 0 0 4px;
-  font-size: 15px;
-  font-weight: 650;
-}
-
-.modal-card p {
-  margin: 0;
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
-.modal-section-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-muted);
-}
-
-.preset-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 7px;
-}
-
-.preset-btn {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-page);
-  color: var(--text-main);
-  font-family: inherit;
-  font-size: 12px;
-  font-weight: 550;
-  cursor: pointer;
-}
-
-.preset-btn.active {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-
-.preset-swatch {
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  flex-shrink: 0;
-}
-
-.color-rows {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px 12px;
-}
-
-.color-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
-.color-row input[type="color"] {
-  width: 28px;
-  height: 22px;
-  padding: 0;
-  border: 1px solid var(--border-strong);
-  border-radius: 5px;
-  background: transparent;
-  cursor: pointer;
-}
-
-.modal-actions {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-}
-
+/* ── Уведомления (toast) ─────────────────────────────────────────────────── */
 .toast {
   position: absolute;
   bottom: 18px;
@@ -1616,8 +1396,6 @@ const uiState = {
   historyTab: 'periods',
   langPreference: normalizeLangPreference(initialSettings.lang),
   customSidebarLabel: String(initialSettings.sidebarLabel || '').trim(),
-  themePreset: initialSettings.themePreset || 'auto',
-  customColors: { ...THEME_PRESETS.ember },
   range: initialSettings.defaultRange || '30d',
   groupBy: initialSettings.defaultGroupBy || 'day',
   heatmapUnit: initialSettings.heatmapUnit || 'day',
@@ -1632,7 +1410,6 @@ const uiState = {
   selectedBucketUnit: null,
   chatSearchQuery: '',
   isAccountMenuOpen: false,
-  isThemeModalOpen: false,
   toastMessage: null,
 };
 
@@ -1909,7 +1686,7 @@ function computeMainChartMetrics(series) {
 /**
  * Формирует HTML-разметку плавающего тултипа с разбивкой Input / Cache / Output и числом запросов.
  */
-function buildTokenTooltipHtml(titleText, metricsItem, shouldShowClickHint = true) {
+function buildTokenTooltipHtml(titleText, metricsItem) {
   const dictionary = getDictionary();
   const mainMetric = getActiveMetricValue(metricsItem);
   const totalInputAndCache = metricsItem.input + metricsItem.cache;
@@ -1917,10 +1694,6 @@ function buildTokenTooltipHtml(titleText, metricsItem, shouldShowClickHint = tru
     totalInputAndCache > 0
       ? Math.round((metricsItem.cache / totalInputAndCache) * 1000) / 10
       : 0;
-  const clickNoteHtml =
-    shouldShowClickHint && metricsItem.requests > 0
-      ? `<div class="ft-note">${escapeHtml(dictionary.clickForDetails)}</div>`
-      : '';
 
   return `
     <div class="ft-head">
@@ -1948,7 +1721,6 @@ function buildTokenTooltipHtml(titleText, metricsItem, shouldShowClickHint = tru
       <span>${escapeHtml(dictionary.colReqs)}</span>
       <strong class="num">${escapeHtml(formatExactNumber(metricsItem.requests))}</strong>
     </div>
-    ${clickNoteHtml}
   `;
 }
 
@@ -2039,19 +1811,15 @@ function syncLiveAccountEmailIfChanged() {
 
 /**
  * Определяет, нужно ли раскрашивать тепловую карту в фирменный огненный градиент Pixel Ember.
- * В режиме 'auto' проверяет активность мода pixel-ember через ctx.mods.isActive и оранжевый --primary.
+ * Проверяет активность мода pixel-ember через ctx.mods.isActive и оранжевый акцент --primary.
  */
 function isUsingEmberHeatRamp() {
-  if (uiState.themePreset === 'ember') {
-    return true;
-  }
-
   const isPixelEmberActive =
     typeof ctx.mods?.isActive === 'function'
       ? ctx.mods.isActive(PIXEL_EMBER_MOD_ID)
       : document.documentElement.getAttribute('data-ag-cr-mod-pixel-ember') === '1';
 
-  if (uiState.themePreset !== 'auto' || !isPixelEmberActive) {
+  if (!isPixelEmberActive) {
     return false;
   }
 
@@ -2068,80 +1836,23 @@ function isUsingEmberHeatRamp() {
 }
 
 /**
- * Применяет выбранную тему (Авто, встроенный пресет или свои цвета) к :host Shadow DOM.
+ * Синхронизирует :host Shadow DOM с активной темой Antigravity (и палитрой тепловой карты Pixel Ember).
  */
 function applyActiveTheme() {
   if (!activeHostElement) {
     return;
   }
 
-  for (const variableName of CUSTOM_CSS_VAR_NAMES) {
+  for (const variableName of EMBER_HEAT_VAR_NAMES) {
     activeHostElement.style.removeProperty(variableName);
   }
 
-  if (uiState.themePreset === 'auto') {
-    activeHostElement.setAttribute('data-theme', ctx.state.getColorScheme());
-    if (isUsingEmberHeatRamp()) {
-      for (const [varName, varValue] of Object.entries(EMBER_HEAT_CSS_VARS)) {
-        activeHostElement.style.setProperty(varName, varValue);
-      }
-    }
-    return;
-  }
-
-  const palette =
-    uiState.themePreset === 'custom'
-      ? { ...THEME_PRESETS.ember, ...uiState.customColors }
-      : THEME_PRESETS[uiState.themePreset] || THEME_PRESETS.ember;
-
-  activeHostElement.setAttribute('data-theme', palette.scheme === 'light' ? 'light' : 'dark');
-  activeHostElement.style.setProperty('--bg-page', palette.bgPage);
-  activeHostElement.style.setProperty('--bg-surface', palette.bgSurface);
-  activeHostElement.style.setProperty(
-    '--bg-surface-hover',
-    `color-mix(in srgb, ${palette.textMain} 6%, ${palette.bgSurface})`,
-  );
-  activeHostElement.style.setProperty(
-    '--bg-elevated',
-    `color-mix(in srgb, ${palette.textMain} 10%, ${palette.bgSurface})`,
-  );
-  activeHostElement.style.setProperty('--text-main', palette.textMain);
-  activeHostElement.style.setProperty(
-    '--text-muted',
-    `color-mix(in srgb, ${palette.textMain} 68%, ${palette.bgPage})`,
-  );
-  activeHostElement.style.setProperty(
-    '--text-subtle',
-    `color-mix(in srgb, ${palette.textMain} 46%, ${palette.bgPage})`,
-  );
-  activeHostElement.style.setProperty(
-    '--border-subtle',
-    `color-mix(in srgb, ${palette.border} 52%, transparent)`,
-  );
-  activeHostElement.style.setProperty('--border-strong', palette.border);
-  activeHostElement.style.setProperty('--accent', palette.accent);
-
-  if (palette.seriesOutput) {
-    activeHostElement.style.setProperty('--series-output', palette.seriesOutput);
-  }
-  if (palette.seriesCache) {
-    activeHostElement.style.setProperty('--series-cache', palette.seriesCache);
-  }
-
-  if (uiState.themePreset === 'ember') {
+  activeHostElement.setAttribute('data-theme', ctx.state.getColorScheme());
+  if (isUsingEmberHeatRamp()) {
     for (const [varName, varValue] of Object.entries(EMBER_HEAT_CSS_VARS)) {
       activeHostElement.style.setProperty(varName, varValue);
     }
-    return;
   }
-
-  const emptyColor = `color-mix(in srgb, ${palette.textMain} 7%, ${palette.bgSurface})`;
-  activeHostElement.style.setProperty('--heat-empty', emptyColor);
-  activeHostElement.style.setProperty('--heat-1', `color-mix(in srgb, ${palette.accent} 26%, ${emptyColor})`);
-  activeHostElement.style.setProperty('--heat-2', `color-mix(in srgb, ${palette.accent} 46%, ${emptyColor})`);
-  activeHostElement.style.setProperty('--heat-3', `color-mix(in srgb, ${palette.accent} 66%, ${emptyColor})`);
-  activeHostElement.style.setProperty('--heat-4', `color-mix(in srgb, ${palette.accent} 84%, ${emptyColor})`);
-  activeHostElement.style.setProperty('--heat-5', palette.accent);
 }
 
 /**
@@ -2297,10 +2008,6 @@ async function fetchAnalytics({ shouldForceRescan = false } = {}) {
         uiState.modelFilter = analyticsPayload.filters.model || FILTER_ALL;
         uiState.workspaceFilter = analyticsPayload.filters.workspace || FILTER_ALL;
         uiState.accountFilter = analyticsPayload.filters.account || FILTER_ALL;
-      }
-      if (analyticsPayload.preferences?.custom && uiState.themePreset === 'custom') {
-        uiState.customColors = { ...THEME_PRESETS.ember, ...analyticsPayload.preferences.custom };
-        applyActiveTheme();
       }
 
       renderDashboard();
@@ -2661,7 +2368,10 @@ function renderSummaryStripHtml(kpis) {
     ? `${escapeHtml(dictionary.peak)}: ${escapeHtml(formatCompactNumber(getActiveMetricValue(period.peakDay)))} (${escapeHtml(period.peakDay.date.slice(5))})`
     : '—';
 
-  const streakBadgeText = period.streakDays > 0 ? `🔥 ${period.streakDays}` : '';
+  const streakBadgeHtml =
+    period.streakDays > 0
+      ? `<span class="stat-streak num" title="${escapeHtml(dictionary.streakTitle(period.streakDays))}">${STREAK_ICON_SVG}<span>${period.streakDays}</span></span>`
+      : '';
 
   return `
     <section class="summary-strip">
@@ -2691,7 +2401,7 @@ function renderSummaryStripHtml(kpis) {
       <div class="stat-card">
         <div class="stat-label">
           <span>${escapeHtml(dictionary.kpiCache)}</span>
-          <span class="num">${streakBadgeText}</span>
+          ${streakBadgeHtml}
         </div>
         <div class="stat-value num">${period.cacheHitRate}%</div>
         <div class="stat-sub num">${escapeHtml(formatCompactNumber(period.cache))} · ${escapeHtml(dictionary.chats(period.conversations))}</div>
@@ -3043,14 +2753,12 @@ function renderBreakdownPage(analyticsData) {
       <div class="panel">
         <div class="panel-head">
           <h3 class="panel-title">${escapeHtml(dictionary.modelsTitle)}</h3>
-          <span class="panel-sub">${escapeHtml(dictionary.clickFilter)}</span>
         </div>
         <div class="bk-list">${modelsListHtml}</div>
       </div>
       <div class="panel">
         <div class="panel-head">
           <h3 class="panel-title">${escapeHtml(dictionary.workspacesTitle)}</h3>
-          <span class="panel-sub">${escapeHtml(dictionary.clickFilter)}</span>
         </div>
         <div class="bk-list">${workspacesListHtml}</div>
       </div>
@@ -3242,81 +2950,6 @@ function renderHistoryPage(analyticsData) {
 }
 
 /**
- * Рендерит модальное окно выбора пресета темы и ручной настройки цветов.
- */
-function renderThemeModalHtml() {
-  if (!uiState.isThemeModalOpen) {
-    return '';
-  }
-
-  const dictionary = getDictionary();
-  const presetItems = [
-    { id: 'auto', label: dictionary.presetAuto, swatch: 'linear-gradient(135deg,#241e19 50%,#fa8616 50%)' },
-    { id: 'ember', label: dictionary.presetEmber, swatch: '#fa8616' },
-    { id: 'neutral', label: dictionary.presetNeutral, swatch: '#3b82f6' },
-    { id: 'light', label: dictionary.presetLight, swatch: '#ea580c' },
-    { id: 'ocean', label: dictionary.presetOcean, swatch: '#0ea5e9' },
-    { id: 'emerald', label: dictionary.presetEmerald, swatch: '#10b981' },
-    { id: 'amethyst', label: dictionary.presetAmethyst, swatch: '#a855f7' },
-  ];
-
-  const currentPalette =
-    uiState.themePreset === 'custom'
-      ? { ...THEME_PRESETS.ember, ...uiState.customColors }
-      : THEME_PRESETS[uiState.themePreset] || THEME_PRESETS.ember;
-
-  const presetButtonsHtml = presetItems
-    .map(
-      (preset) => `
-        <button class="preset-btn ${uiState.themePreset === preset.id ? 'active' : ''}" data-preset="${preset.id}">
-          <span class="preset-swatch" style="background:${preset.swatch}"></span>
-          <span>${escapeHtml(preset.label)}</span>
-        </button>
-      `,
-    )
-    .join('');
-
-  return `
-    <div class="modal-backdrop" id="theme-modal-backdrop">
-      <div class="modal-card">
-        <div>
-          <h3>${escapeHtml(dictionary.themeModalTitle)}</h3>
-          <p>${escapeHtml(dictionary.themeModalSub)}</p>
-        </div>
-        <div class="preset-grid">${presetButtonsHtml}</div>
-        <div class="modal-section-title">${escapeHtml(dictionary.customColors)}</div>
-        <div class="color-rows">
-          <label class="color-row">
-            <span>${escapeHtml(dictionary.colorAccent)}</span>
-            <input type="color" data-color-key="accent" value="${escapeHtml(currentPalette.accent)}" />
-          </label>
-          <label class="color-row">
-            <span>${escapeHtml(dictionary.colorBgPage)}</span>
-            <input type="color" data-color-key="bgPage" value="${escapeHtml(currentPalette.bgPage)}" />
-          </label>
-          <label class="color-row">
-            <span>${escapeHtml(dictionary.colorBgSurface)}</span>
-            <input type="color" data-color-key="bgSurface" value="${escapeHtml(currentPalette.bgSurface)}" />
-          </label>
-          <label class="color-row">
-            <span>${escapeHtml(dictionary.colorTextMain)}</span>
-            <input type="color" data-color-key="textMain" value="${escapeHtml(currentPalette.textMain)}" />
-          </label>
-          <label class="color-row">
-            <span>${escapeHtml(dictionary.colorBorder)}</span>
-            <input type="color" data-color-key="border" value="${escapeHtml(currentPalette.border)}" />
-          </label>
-        </div>
-        <div class="modal-actions">
-          <button class="btn" id="btn-theme-reset">${escapeHtml(dictionary.themeReset)}</button>
-          <button class="btn btn-primary" id="btn-theme-done">${escapeHtml(dictionary.themeDone)}</button>
-        </div>
-      </div>
-    </div>
-  `;
-}
-
-/**
  * Перерисовывает содержимое дашборда внутри Shadow DOM и заново навешивает обработчики.
  */
 function renderDashboard() {
@@ -3359,7 +2992,9 @@ function renderDashboard() {
       ? dictionary.langTitleAuto(langBadgeText)
       : dictionary.langTitleManual(langBadgeText);
 
-  const brandIconMarkup = SIDEBAR_ICON_SVG.replace('<svg ', '<svg width="16" height="16" ');
+  const brandIconMarkup = ctx.iconUrl
+    ? `<img class="brand-icon-img" src="${escapeHtml(ctx.iconUrl)}" alt="" />`
+    : SIDEBAR_ICON_SVG.replace('<svg ', '<svg width="16" height="16" ');
   const refreshIconMarkup = uiState.isRefreshing
     ? REFRESH_ICON_SVG.replace('<svg ', '<svg class="spin" ')
     : REFRESH_ICON_SVG;
@@ -3383,15 +3018,11 @@ function renderDashboard() {
               ${refreshIconMarkup}
             </button>
             <button class="btn" id="btn-lang" title="${escapeHtml(langBtnTitle)}">${langBadgeText}</button>
-            <button class="btn btn-icon" id="btn-theme" title="${escapeHtml(dictionary.themeBtn)}">
-              ${PALETTE_ICON_SVG}
-            </button>
           </div>
         </header>
         ${activePageHtml}
       </div>
     </div>
-    ${renderThemeModalHtml()}
   `;
 
   bindAllEvents();
@@ -3420,7 +3051,7 @@ function detachAccountMenuOutsideListeners() {
 }
 
 /**
- * Привязывает обработчики верхней панели (вкладки, выбор аккаунта, обновление, язык, модалка темы).
+ * Привязывает обработчики верхней панели (вкладки, выбор аккаунта, обновление, язык).
  */
 function bindTopbarEvents() {
   detachAccountMenuOutsideListeners();
@@ -3491,12 +3122,6 @@ function bindTopbarEvents() {
     persistCreativeSetting('lang', nextLang);
     scheduleSavePreferences({ lang: nextLang });
     pageHandle.update?.({ label: resolveSidebarLabel() });
-    renderDashboard();
-  });
-
-  getShadowElementById('btn-theme')?.addEventListener('click', () => {
-    uiState.isAccountMenuOpen = false;
-    uiState.isThemeModalOpen = true;
     renderDashboard();
   });
 }
@@ -3685,7 +3310,7 @@ function bindMainChartInteraction() {
 
     const titleText = formatBucketShortLabel(bucketItem, uiState.analyticsData.groupBy);
     showFloatTooltip(
-      buildTokenTooltipHtml(titleText, bucketItem, true),
+      buildTokenTooltipHtml(titleText, bucketItem),
       pointerEvent.clientX,
       pointerEvent.clientY,
     );
@@ -3735,7 +3360,7 @@ function bindHeatmapInteraction() {
     }
     const titleText = formatHeatmapCellTitle(cellItem, activeUnit);
     showFloatTooltip(
-      buildTokenTooltipHtml(titleText, cellItem, true),
+      buildTokenTooltipHtml(titleText, cellItem),
       pointerEvent.clientX,
       pointerEvent.clientY,
     );
@@ -3786,7 +3411,7 @@ function bindHourlyChartInteraction() {
     const paddedHour = String(hourIndex).padStart(2, '0');
     const titleText = `${paddedHour}:00 – ${paddedHour}:59`;
     showFloatTooltip(
-      buildTokenTooltipHtml(titleText, hourItem, false),
+      buildTokenTooltipHtml(titleText, hourItem),
       pointerEvent.clientX,
       pointerEvent.clientY,
     );
@@ -3892,59 +3517,6 @@ function bindHistoryEvents() {
 }
 
 /**
- * Привязывает обработчики модального окна выбора темы и пользовательских цветов.
- */
-function bindThemeModalEvents() {
-  const backdropElement = getShadowElementById('theme-modal-backdrop');
-  if (!backdropElement) {
-    return;
-  }
-
-  backdropElement.addEventListener('click', (clickEvent) => {
-    if (clickEvent.target === backdropElement) {
-      uiState.isThemeModalOpen = false;
-      renderDashboard();
-    }
-  });
-
-  backdropElement.querySelectorAll('[data-preset]').forEach((presetButton) => {
-    presetButton.addEventListener('click', () => {
-      uiState.themePreset = presetButton.getAttribute('data-preset');
-      applyActiveTheme();
-      persistCreativeSetting('themePreset', uiState.themePreset);
-      scheduleSavePreferences({ preset: uiState.themePreset });
-      renderDashboard();
-    });
-  });
-
-  backdropElement.querySelectorAll('[data-color-key]').forEach((colorInput) => {
-    colorInput.addEventListener('input', (inputEvent) => {
-      const colorKey = colorInput.getAttribute('data-color-key');
-      if (uiState.themePreset !== 'custom') {
-        uiState.customColors = { ...(THEME_PRESETS[uiState.themePreset] || THEME_PRESETS.ember) };
-        uiState.themePreset = 'custom';
-      }
-      uiState.customColors[colorKey] = inputEvent.target.value;
-      applyActiveTheme();
-      scheduleSavePreferences({ preset: 'custom', custom: uiState.customColors });
-    });
-  });
-
-  getShadowElementById('btn-theme-reset')?.addEventListener('click', () => {
-    uiState.themePreset = 'auto';
-    applyActiveTheme();
-    persistCreativeSetting('themePreset', 'auto');
-    scheduleSavePreferences({ preset: 'auto' });
-    renderDashboard();
-  });
-
-  getShadowElementById('btn-theme-done')?.addEventListener('click', () => {
-    uiState.isThemeModalOpen = false;
-    renderDashboard();
-  });
-}
-
-/**
  * Привязывает все обработчики событий для текущего отрендеренного состояния Shadow DOM.
  */
 function bindAllEvents() {
@@ -3959,7 +3531,6 @@ function bindAllEvents() {
   bindHourlyChartInteraction();
   bindBreakdownEvents();
   bindHistoryEvents();
-  bindThemeModalEvents();
 }
 
 // ============================================================================
@@ -4147,12 +3718,6 @@ ctx.settings.onChange((nextSettings) => {
       uiState.accountFilter = FILTER_ALL;
     }
     shouldRefetch = true;
-  }
-  if (
-    nextSettings.themePreset &&
-    (nextSettings.themePreset === 'auto' || THEME_PRESETS[nextSettings.themePreset])
-  ) {
-    uiState.themePreset = nextSettings.themePreset;
   }
 
   applyActiveTheme();

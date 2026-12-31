@@ -1,7 +1,7 @@
 {
   "id": "tokens",
   "name": "Token Usage",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "description": "Интерактивная аналитика расхода токенов по часам, дням, неделям и месяцам: Input / Cache / Output, фильтры по моделям, проектам и аккаунтам, тепловая карта активности и экспорт отчётов (0 токенов контекста).",
   "author": "Antigravity Creative",
   "icon": "icon.svg",
@@ -125,23 +125,7 @@
     },
     {
       "type": "section",
-      "label": "Оформление и данные"
-    },
-    {
-      "key": "themePreset",
-      "type": "select",
-      "label": "Тема страницы",
-      "description": "«Авто» мгновенно подстраивается под активную тему Antigravity и Pixel Ember.",
-      "default": "auto",
-      "options": [
-        { "value": "auto", "label": "Авто (тема Antigravity)" },
-        { "value": "ember", "label": "Pixel Ember" },
-        { "value": "neutral", "label": "Нейтральный тёмный" },
-        { "value": "light", "label": "Светлый" },
-        { "value": "ocean", "label": "Океан" },
-        { "value": "emerald", "label": "Изумруд" },
-        { "value": "amethyst", "label": "Аметист" }
-      ]
+      "label": "Данные"
     },
     {
       "key": "rescanNow",
@@ -170,8 +154,8 @@
           "label": "Accounts Integration",
           "description": "Uses Accounts profiles to filter token statistics per account."
         },
-        "Оформление и данные": {
-          "label": "Appearance & Data"
+        "Данные": {
+          "label": "Data"
         }
       },
       "settings": {
@@ -231,19 +215,6 @@
         "splitByAccount": {
           "label": "Filter by account",
           "description": "Show the account dropdown in the dashboard header and the account column in conversation history."
-        },
-        "themePreset": {
-          "label": "Page theme",
-          "description": "\"Auto\" adapts live to the active Antigravity and Pixel Ember theme.",
-          "options": {
-            "auto": "Auto (Antigravity theme)",
-            "ember": "Pixel Ember",
-            "neutral": "Neutral dark",
-            "light": "Light",
-            "ocean": "Ocean",
-            "emerald": "Emerald",
-            "amethyst": "Amethyst"
-          }
         },
         "rescanNow": {
           "label": "Rescan chat logs",
