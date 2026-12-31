@@ -1,7 +1,7 @@
 {
   "id": "accounts",
   "name": "Accounts",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "description": "Автономный менеджер аккаунтов Antigravity: просмотр 5ч и недельных квот Gemini/Claude, Google OAuth, переключение аккаунтов и подробные квоты по моделям (0 токенов контекста).",
   "author": "Antigravity Creative",
   "icon": "icon.svg",
@@ -97,23 +97,7 @@
     },
     {
       "type": "section",
-      "label": "Оформление и действия"
-    },
-    {
-      "key": "themePreset",
-      "type": "select",
-      "label": "Тема страницы",
-      "description": "«Авто» мгновенно подстраивается под активную тему Antigravity и Pixel Ember.",
-      "default": "auto",
-      "options": [
-        { "value": "auto", "label": "Авто (тема Antigravity)" },
-        { "value": "ember", "label": "Янтарь (Ember)" },
-        { "value": "neutral", "label": "Нейтральный тёмный" },
-        { "value": "light", "label": "Светлый" },
-        { "value": "ocean", "label": "Океан" },
-        { "value": "emerald", "label": "Изумруд" },
-        { "value": "amethyst", "label": "Аметист" }
-      ]
+      "label": "Действия"
     },
     {
       "key": "refreshNow",
@@ -138,8 +122,8 @@
           "label": "Google OAuth",
           "description": "Local Client ID and Client Secret for sign-in and token refresh (encrypted locally and never stored in mod source)."
         },
-        "Оформление и действия": {
-          "label": "Appearance & Actions"
+        "Действия": {
+          "label": "Actions"
         }
       },
       "settings": {
@@ -184,19 +168,6 @@
           "label": "OAuth Client ID & Client Secret",
           "description": "Check status, configure, or reset local Google OAuth credentials.",
           "buttonLabel": "Configure OAuth"
-        },
-        "themePreset": {
-          "label": "Page theme",
-          "description": "\"Auto\" adapts live to the active Antigravity and Pixel Ember theme.",
-          "options": {
-            "auto": "Auto (Antigravity theme)",
-            "ember": "Ember",
-            "neutral": "Neutral Dark",
-            "light": "Light",
-            "ocean": "Ocean",
-            "emerald": "Emerald",
-            "amethyst": "Amethyst"
-          }
         },
         "refreshNow": {
           "label": "Force refresh quotas",

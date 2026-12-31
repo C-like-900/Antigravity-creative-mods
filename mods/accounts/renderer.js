@@ -35,7 +35,6 @@ const QUOTA_MID_THRESHOLD_PCT = 25;
 const FIVE_HOUR_CLASSIFICATION_LIMIT_MS = 6.5 * 3_600 * 1_000;
 const WEEKLY_CLASSIFICATION_MIN_MS = 12 * 3_600 * 1_000;
 const EPOCH_SECONDS_THRESHOLD = 1e11;
-const LIGHT_LUMINANCE_THRESHOLD = 0.55;
 const SECONDS_PER_DAY = 86_400;
 const SECONDS_PER_HOUR = 3_600;
 const SECONDS_PER_MINUTE = 60;
@@ -106,25 +105,6 @@ const I18N = {
     loading: 'Загрузка аккаунтов...',
     newAccountDetected: 'Обнаружен новый аккаунт!',
     loadErrorFallback: 'Не удалось загрузить список аккаунтов. Попробуйте обновить.',
-    themeBtn: 'Тема и цвета',
-    themeModalTitle: 'Тема и цвета',
-    themeModalSub: 'По умолчанию мод подстраивается под текущую тему Antigravity и Pixel Ember. Можно выбрать пресет или свои цвета.',
-    themePresetsLabel: 'Пресеты',
-    themeCustomLabel: 'Настройка цветов',
-    themeReset: 'Сбросить (Авто)',
-    themeDone: 'Готово',
-    presetAuto: 'Авто (Antigravity)',
-    presetNeutral: 'Нейтральный',
-    presetLight: 'Светлый',
-    presetEmber: 'Янтарь (Ember)',
-    presetOcean: 'Океан',
-    presetEmerald: 'Изумруд',
-    presetAmethyst: 'Аметист',
-    colorAccent: 'Акцент',
-    colorBgPage: 'Фон страницы',
-    colorBgSurface: 'Фон карточек',
-    colorTextMain: 'Текст',
-    colorBorder: 'Рамки',
     oauthSettingsBtn: 'Настройка Google OAuth',
     oauthStatusConfigured: 'Настроено',
     oauthStatusNotConfigured: 'Не настроено',
@@ -215,25 +195,6 @@ const I18N = {
     loading: 'Loading accounts...',
     newAccountDetected: 'New account detected!',
     loadErrorFallback: 'Failed to load saved accounts. Please try refreshing.',
-    themeBtn: 'Theme & Colors',
-    themeModalTitle: 'Theme & Colors',
-    themeModalSub: 'By default, this mod adapts live to your active Antigravity theme. Pick a preset or customize colors below.',
-    themePresetsLabel: 'Presets',
-    themeCustomLabel: 'Custom colors',
-    themeReset: 'Reset (Auto)',
-    themeDone: 'Done',
-    presetAuto: 'Auto (Antigravity)',
-    presetNeutral: 'Neutral Dark',
-    presetLight: 'Light',
-    presetEmber: 'Ember',
-    presetOcean: 'Ocean',
-    presetEmerald: 'Emerald',
-    presetAmethyst: 'Amethyst',
-    colorAccent: 'Accent',
-    colorBgPage: 'Page background',
-    colorBgSurface: 'Card surface',
-    colorTextMain: 'Text',
-    colorBorder: 'Borders',
     oauthSettingsBtn: 'Google OAuth Settings',
     oauthStatusConfigured: 'Configured',
     oauthStatusNotConfigured: 'Not configured',
@@ -316,56 +277,40 @@ const ICONS = {
     '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/>' +
     '<path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>' +
     '<line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>',
-  palette:
-    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
-    '<circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/>' +
-    '<circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/>' +
-    '<path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg>',
   rocket:
     '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
     '<path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/>' +
     '<path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/>' +
     '<path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"/>' +
     '<path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/></svg>',
-  gemini:
-    '<svg width="24" height="24" viewBox="0 0 24 24" fill="none">' +
-    '<rect width="24" height="24" rx="6" fill="rgba(148,163,184,0.12)"/>' +
-    '<path d="M12 3.5c.6 4.7 3.8 7.9 8.5 8.5-4.7.6-7.9 3.8-8.5 8.5-.6-4.7-3.8-7.9-8.5-8.5 4.7-.6 7.9-3.8 8.5-8.5Z" fill="url(#ag-cr-acc-gGrad)"/>' +
-    '<defs><linearGradient id="ag-cr-acc-gGrad" x1="4" y1="4" x2="20" y2="20" gradientUnits="userSpaceOnUse">' +
-    '<stop stop-color="#4285f4"/><stop offset="0.52" stop-color="#8b5cf6"/><stop offset="1" stop-color="#ec4899"/>' +
-    '</linearGradient></defs></svg>',
   claude:
-    '<svg width="24" height="24" viewBox="0 0 24 24" fill="none">' +
-    '<rect width="24" height="24" rx="6" fill="rgba(217,119,87,0.16)"/>' +
-    '<g stroke="#d97757" stroke-width="1.9" stroke-linecap="round">' +
-    '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>' +
-    '<line x1="7.1" y1="7.1" x2="16.9" y2="16.9"/><line x1="16.9" y1="7.1" x2="7.1" y2="16.9"/>' +
-    '</g><circle cx="12" cy="12" r="2.2" fill="#e89578"/></svg>',
+    '<svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">' +
+    '<path fill="#D97757" d="M12.44,10.37L12.41,1.35L10.11,1.51L11.34,10.44ZM13.20,10.80L17.37,3.38L15.48,2.46L12.21,10.32ZM13.63,11.56L21.43,7.03L20.14,5.12L13.02,10.65ZM13.63,12.44L21.85,12.36L21.70,10.27L13.56,11.34ZM13.20,13.20L20.95,17.61L21.93,15.60L13.68,12.21ZM12.44,13.63L16.72,20.88L18.46,19.70L13.35,13.02ZM11.56,13.63L11.59,22.65L13.89,22.49L12.66,13.56ZM10.80,13.20L6.63,20.62L8.52,21.54L11.79,13.68ZM10.37,12.44L2.67,16.94L3.92,18.80L10.98,13.35ZM10.37,11.56L2.05,11.64L2.20,13.74L10.44,12.66ZM10.80,10.80L2.98,6.32L1.97,8.39L10.32,11.79ZM11.56,10.37L7.28,3.12L5.54,4.30L10.65,10.98Z"/>' +
+    '<circle cx="12" cy="12" r="2.2" fill="#D97757"/></svg>',
 };
 
-const THEME_PRESETS = {
-  auto: null,
-  neutral: { bgPage: '#111214', bgSurface: '#181a1f', textMain: '#eceef2', accent: '#3b82f6', border: '#2e333d' },
-  light: { bgPage: '#f6f7f9', bgSurface: '#ffffff', textMain: '#111827', accent: '#2563eb', border: '#d1d5db' },
-  ember: { bgPage: '#120e0b', bgSurface: '#1a1410', textMain: '#f5efe8', accent: '#fa8616', border: '#3a2a1e' },
-  ocean: { bgPage: '#0b111b', bgSurface: '#111a28', textMain: '#e8f1fb', accent: '#0ea5e9', border: '#22334c' },
-  emerald: { bgPage: '#0b1411', bgSurface: '#111f1a', textMain: '#e8f5ef', accent: '#10b981', border: '#1f3a30' },
-  amethyst: { bgPage: '#120e1a', bgSurface: '#1b1526', textMain: '#f1ecfa', accent: '#a855f7', border: '#342848' },
-};
-
-const CUSTOM_CSS_PROPERTIES = [
-  '--bg-page',
-  '--bg-surface',
-  '--bg-surface-hover',
-  '--bg-elevated',
-  '--text-main',
-  '--text-muted',
-  '--text-subtle',
-  '--border-subtle',
-  '--border-strong',
-  '--accent',
-  '--track-bg',
-];
+/**
+ * Строит четырёхцветную фирменную иконку Google Gemini с уникальными ID градиентов
+ * на каждую карточку, чтобы несколько карточек не конфликтовали внутри одного Shadow DOM.
+ */
+function buildGeminiIconSvg(rawKey) {
+  const safeKey = String(rawKey || 'default').replace(/[^a-zA-Z0-9_-]/g, '');
+  return (
+    '<svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">' +
+    '<defs>' +
+    `<clipPath id="ag-cr-acc-gc-${safeKey}"><path d="M12 1.2C12.55 7.05 16.95 11.45 22.8 12C16.95 12.55 12.55 16.95 12 22.8C11.45 16.95 7.05 12.55 1.2 12C7.05 11.45 11.45 7.05 12 1.2Z"/></clipPath>` +
+    `<radialGradient id="ag-cr-acc-gr-${safeKey}" cx="36%" cy="22%" r="52%"><stop offset="0%" stop-color="#EA4335"/><stop offset="56%" stop-color="#EA4335" stop-opacity="0.88"/><stop offset="100%" stop-color="#EA4335" stop-opacity="0"/></radialGradient>` +
+    `<radialGradient id="ag-cr-acc-gy-${safeKey}" cx="18%" cy="54%" r="52%"><stop offset="0%" stop-color="#FBBC05"/><stop offset="54%" stop-color="#FBBC05" stop-opacity="0.92"/><stop offset="100%" stop-color="#FBBC05" stop-opacity="0"/></radialGradient>` +
+    `<radialGradient id="ag-cr-acc-gg-${safeKey}" cx="46%" cy="86%" r="52%"><stop offset="0%" stop-color="#34A853"/><stop offset="52%" stop-color="#34A853" stop-opacity="0.88"/><stop offset="100%" stop-color="#34A853" stop-opacity="0"/></radialGradient>` +
+    '</defs>' +
+    `<g clip-path="url(#ag-cr-acc-gc-${safeKey})">` +
+    '<rect width="24" height="24" fill="#3186FF"/>' +
+    `<rect width="24" height="24" fill="url(#ag-cr-acc-gg-${safeKey})"/>` +
+    `<rect width="24" height="24" fill="url(#ag-cr-acc-gy-${safeKey})"/>` +
+    `<rect width="24" height="24" fill="url(#ag-cr-acc-gr-${safeKey})"/>` +
+    '</g></svg>'
+  );
+}
 
 // Все стили строго изолированы внутри Shadow DOM, поэтому не конфликтуют с другими модами
 const SHADOW_CSS = `
@@ -497,6 +442,15 @@ const SHADOW_CSS = `
   justify-content: center;
   color: var(--accent);
   flex-shrink: 0;
+  overflow: hidden;
+}
+
+.title-icon-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  image-rendering: pixelated;
 }
 
 .title-text h1 {
@@ -1201,127 +1155,6 @@ const SHADOW_CSS = `
   align-items: center;
 }
 
-.theme-modal-card {
-  max-width: 500px;
-}
-
-.theme-section-label {
-  font-size: 11px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--text-subtle);
-  margin-top: 2px;
-}
-
-.preset-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(138px, 1fr));
-  gap: 8px;
-}
-
-.preset-chip {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-elevated);
-  color: var(--text-main);
-  font-size: 12.5px;
-  font-weight: 550;
-  font-family: inherit;
-  cursor: pointer;
-  text-align: left;
-  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
-}
-
-.preset-chip:hover {
-  border-color: var(--border-strong);
-  background: var(--bg-surface-hover);
-}
-
-.preset-chip.active {
-  border-color: var(--accent-border);
-  background: var(--accent-soft);
-  box-shadow: 0 0 0 1px var(--accent-border-soft);
-}
-
-.preset-swatches {
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
-}
-
-.preset-dot {
-  width: 12px;
-  height: 12px;
-  border-radius: 999px;
-  border: 1px solid rgba(128, 128, 128, 0.35);
-}
-
-.preset-dot + .preset-dot {
-  margin-left: -4px;
-}
-
-.color-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-
-@media (max-width: 480px) {
-  .color-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
-.color-field {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 8px 10px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-elevated);
-  font-size: 12.5px;
-  color: var(--text-main);
-}
-
-.color-input-wrap {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.color-hex {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--text-muted);
-  text-transform: uppercase;
-}
-
-.color-picker {
-  width: 26px;
-  height: 22px;
-  padding: 0;
-  border: 1px solid var(--border-strong);
-  border-radius: 5px;
-  background: transparent;
-  cursor: pointer;
-}
-
-.color-picker::-webkit-color-swatch-wrapper {
-  padding: 1px;
-}
-
-.color-picker::-webkit-color-swatch {
-  border: none;
-  border-radius: 3px;
-}
-
 /* ── Модалка настройки Google OAuth ── */
 .oauth-modal-card {
   max-width: 490px;
@@ -1542,7 +1375,6 @@ const uiState = {
   oauthWatchTimer: null,
   switchModalAccount: null,
   deleteModalAccount: null,
-  isThemeModalOpen: false,
   isOAuthModalOpen: false,
   oauthModalReason: 'settings',
   oauthPendingAction: null,
@@ -1552,8 +1384,6 @@ const uiState = {
   oauthModalError: null,
   isSavingOAuthConfig: false,
   isClearingOAuthConfig: false,
-  themePreset: initialSettings.themePreset || 'auto',
-  themeCustom: { ...THEME_PRESETS.neutral },
   shouldAutoRestartOnSwitch: Boolean(initialSettings.restartAfterSwitch),
   isModalRestartChecked: true,
   errorBanner: null,
@@ -1605,23 +1435,6 @@ function resolveSidebarLabel(rawCustomLabel, activeLocale) {
  */
 function getDictionary() {
   return I18N[getActiveLocale()] || I18N.ru;
-}
-
-/**
- * Определяет, является ли HEX-цвет светлым (для выбора светлой/тёмной цветовой схемы).
- */
-function isLightHexColor(hexColor) {
-  const match = /^#([0-9a-f]{6})$/i.exec(String(hexColor || '').trim());
-  if (!match) {
-    return false;
-  }
-
-  const numericColor = parseInt(match[1], 16);
-  const red = (numericColor >> 16) & 255;
-  const green = (numericColor >> 8) & 255;
-  const blue = numericColor & 255;
-  const luminance = (0.299 * red + 0.587 * green + 0.114 * blue) / 255;
-  return luminance > LIGHT_LUMINANCE_THRESHOLD;
 }
 
 /**
@@ -1706,17 +1519,6 @@ function getPlanBadgeClass(planName) {
 }
 
 /**
- * Возвращает активную палитру цветов для ручных пресетов и пикеров темы.
- */
-function getActiveCustomColors() {
-  const presetColors = THEME_PRESETS[uiState.themePreset];
-  if (uiState.themePreset !== 'auto' && uiState.themePreset !== 'custom' && presetColors) {
-    return { ...presetColors };
-  }
-  return { ...THEME_PRESETS.neutral, ...uiState.themeCustom };
-}
-
-/**
  * Фильтрует список аккаунтов по поисковой строке и сортирует согласно выбранному критерию.
  */
 function getFilteredSortedAccounts() {
@@ -1767,7 +1569,6 @@ function isUserInteractingWithOverlayOrSearch() {
   if (
     uiState.switchModalAccount ||
     uiState.deleteModalAccount ||
-    uiState.isThemeModalOpen ||
     uiState.isOAuthModalOpen
   ) {
     return true;
@@ -1879,38 +1680,14 @@ function readReduxBucketPercentage(bucket) {
 // ============================================================================
 
 /**
- * Применяет выбранную тему к хосту Shadow DOM: в режиме `auto` сбрасывает инлайновые
- * переопределения, чтобы переменные наследовались напрямую от Antigravity / Pixel Ember.
+ * Синхронизирует светлую/тёмную цветовую схему хоста Shadow DOM с активной темой Antigravity.
+ * Все основные цвета наследуются напрямую через CSS-переменные приложения.
  */
-function applyThemePreferences() {
+function syncHostColorScheme() {
   if (!activeHostElement) {
     return;
   }
-
-  if (uiState.themePreset === 'auto') {
-    for (const cssProperty of CUSTOM_CSS_PROPERTIES) {
-      activeHostElement.style.removeProperty(cssProperty);
-    }
-    activeHostElement.setAttribute('data-theme', ctx.state.getColorScheme());
-    return;
-  }
-
-  const palette = getActiveCustomColors();
-  const isLightTheme = isLightHexColor(palette.bgPage);
-  const mixTarget = isLightTheme ? '#000000' : '#ffffff';
-
-  activeHostElement.setAttribute('data-theme', isLightTheme ? 'light' : 'dark');
-  activeHostElement.style.setProperty('--bg-page', palette.bgPage);
-  activeHostElement.style.setProperty('--bg-surface', palette.bgSurface);
-  activeHostElement.style.setProperty('--bg-surface-hover', `color-mix(in srgb, ${palette.bgSurface} 88%, ${mixTarget})`);
-  activeHostElement.style.setProperty('--bg-elevated', `color-mix(in srgb, ${palette.bgSurface} 92%, ${mixTarget})`);
-  activeHostElement.style.setProperty('--text-main', palette.textMain);
-  activeHostElement.style.setProperty('--text-muted', `color-mix(in srgb, ${palette.textMain} 66%, transparent)`);
-  activeHostElement.style.setProperty('--text-subtle', `color-mix(in srgb, ${palette.textMain} 46%, transparent)`);
-  activeHostElement.style.setProperty('--border-subtle', `color-mix(in srgb, ${palette.border} 65%, transparent)`);
-  activeHostElement.style.setProperty('--border-strong', palette.border);
-  activeHostElement.style.setProperty('--accent', palette.accent);
-  activeHostElement.style.setProperty('--track-bg', `color-mix(in srgb, ${palette.textMain} 14%, transparent)`);
+  activeHostElement.setAttribute('data-theme', ctx.state.getColorScheme());
 }
 
 /**
@@ -1968,14 +1745,13 @@ function syncAutoRefreshTimer() {
 }
 
 /**
- * Сохраняет настройки темы и языка в файл через RPC (best-effort).
+ * Сохраняет настройки языка в файл через RPC (best-effort).
  */
 async function persistUiPreferences() {
   try {
     await ctx.rpc.call('savePreferences', {
-      preset: uiState.themePreset,
+      preset: 'auto',
       lang: uiState.langMode,
-      custom: { ...uiState.themeCustom },
     });
   } catch {
     // Потеря некритичной записи настроек UI не должна показывать ошибку пользователю
@@ -2390,11 +2166,6 @@ function ingestDashboard(payload) {
   }
   if (!nextDashboard) {
     return false;
-  }
-
-  const savedCustomColors = nextDashboard.uiPreferences?.custom;
-  if (savedCustomColors && Object.keys(savedCustomColors).length > 0 && uiState.themePreset === 'custom') {
-    uiState.themeCustom = { ...THEME_PRESETS.neutral, ...savedCustomColors };
   }
 
   uiState.dashboard = nextDashboard;
@@ -3040,7 +2811,7 @@ function renderAccountCard(account, nowMs) {
       </div>
       <div class="quota-rows">
         <div class="provider-row">
-          <div class="provider-brand">${ICONS.gemini}<span class="provider-name">Gemini</span></div>
+          <div class="provider-brand">${buildGeminiIconSvg(account.id)}<span class="provider-name">Gemini</span></div>
           ${renderQuotaBucket(dictionary.fiveHour, account.windows?.gemini?.fiveHour, nowMs)}
           ${renderQuotaBucket(dictionary.weekly, account.windows?.gemini?.weekly, nowMs)}
         </div>
@@ -3144,81 +2915,6 @@ function renderDeleteModal() {
         <div class="modal-actions">
           <button class="btn" data-action="close-delete-modal" ${uiState.isDeletingAccount ? 'disabled' : ''}>${escapeHtml(dictionary.cancel)}</button>
           <button class="btn btn-danger" data-action="confirm-delete" ${uiState.isDeletingAccount ? 'disabled' : ''}>${escapeHtml(deleteLabel)}</button>
-        </div>
-      </div>
-    </div>
-  `;
-}
-
-/**
- * Рендерит модальное окно выбора пресета темы и ручной настройки палитры цветов.
- */
-function renderThemeModal() {
-  if (!uiState.isThemeModalOpen) {
-    return '';
-  }
-
-  const dictionary = getDictionary();
-  const activeColors = getActiveCustomColors();
-  const presetItems = [
-    { id: 'auto', label: dictionary.presetAuto, dots: ['#241e19', '#f6f7f9', '#fa8616'] },
-    { id: 'ember', label: dictionary.presetEmber, dots: ['#120e0b', '#1a1410', '#fa8616'] },
-    { id: 'neutral', label: dictionary.presetNeutral, dots: ['#111214', '#181a1f', '#3b82f6'] },
-    { id: 'light', label: dictionary.presetLight, dots: ['#f6f7f9', '#ffffff', '#2563eb'] },
-    { id: 'ocean', label: dictionary.presetOcean, dots: ['#0b111b', '#111a28', '#0ea5e9'] },
-    { id: 'emerald', label: dictionary.presetEmerald, dots: ['#0b1411', '#111f1a', '#10b981'] },
-    { id: 'amethyst', label: dictionary.presetAmethyst, dots: ['#120e1a', '#1b1526', '#a855f7'] },
-  ];
-  const colorFields = [
-    { key: 'accent', label: dictionary.colorAccent },
-    { key: 'bgPage', label: dictionary.colorBgPage },
-    { key: 'bgSurface', label: dictionary.colorBgSurface },
-    { key: 'textMain', label: dictionary.colorTextMain },
-    { key: 'border', label: dictionary.colorBorder },
-  ];
-
-  const presetsHtml = presetItems
-    .map((preset) => {
-      const dotsHtml = preset.dots
-        .map((dotColor) => `<span class="preset-dot" style="background:${dotColor}"></span>`)
-        .join('');
-      const activeClass = uiState.themePreset === preset.id ? 'active' : '';
-      return `
-        <button class="preset-chip ${activeClass}" data-action="select-preset" data-preset="${preset.id}">
-          <span class="preset-swatches">${dotsHtml}</span>
-          <span>${escapeHtml(preset.label)}</span>
-        </button>
-      `;
-    })
-    .join('');
-
-  const colorFieldsHtml = colorFields
-    .map((field) => {
-      const hexValue = activeColors[field.key];
-      return `
-        <label class="color-field">
-          <span>${escapeHtml(field.label)}</span>
-          <span class="color-input-wrap">
-            <span class="color-hex" data-color-hex="${field.key}">${escapeHtml(hexValue)}</span>
-            <input class="color-picker" type="color" data-color-key="${field.key}" value="${escapeHtml(hexValue)}" />
-          </span>
-        </label>
-      `;
-    })
-    .join('');
-
-  return `
-    <div class="modal-backdrop" data-action="close-theme-backdrop">
-      <div class="modal-card theme-modal-card" role="dialog" aria-modal="true">
-        <h3>${escapeHtml(dictionary.themeModalTitle)}</h3>
-        <p class="modal-sub">${escapeHtml(dictionary.themeModalSub)}</p>
-        <div class="theme-section-label">${escapeHtml(dictionary.themePresetsLabel)}</div>
-        <div class="preset-grid">${presetsHtml}</div>
-        <div class="theme-section-label">${escapeHtml(dictionary.themeCustomLabel)}</div>
-        <div class="color-grid">${colorFieldsHtml}</div>
-        <div class="modal-actions modal-actions-split">
-          <button class="btn" data-action="reset-theme">${escapeHtml(dictionary.themeReset)}</button>
-          <button class="btn btn-primary" data-action="close-theme-modal">${escapeHtml(dictionary.themeDone)}</button>
         </div>
       </div>
     </div>
@@ -3361,11 +3057,15 @@ function renderOAuthModal() {
 function renderTopBar(dictionary, totalAccounts) {
   const refreshLabel = uiState.isRefreshingAll ? dictionary.refreshing : dictionary.refreshAll;
   const langToggleLabel = getActiveLocale() === 'ru' ? 'EN' : 'RU';
+  const modIconUrl = typeof ctx.iconUrl === 'string' && ctx.iconUrl.startsWith('data:image/') ? ctx.iconUrl : '';
+  const titleIconMarkup = modIconUrl
+    ? `<img class="title-icon-img" src="${escapeHtml(modIconUrl)}" alt="" />`
+    : ICONS.users;
 
   return `
     <header class="topbar">
       <div class="title-group">
-        <div class="title-icon">${ICONS.users}</div>
+        <div class="title-icon">${titleIconMarkup}</div>
         <div class="title-text">
           <h1>${escapeHtml(dictionary.title)} <span class="count-pill">${totalAccounts}</span></h1>
         </div>
@@ -3377,9 +3077,6 @@ function renderTopBar(dictionary, totalAccounts) {
         </button>
         <button class="btn btn-primary" data-action="add-oauth" ${uiState.isLaunchingOAuth ? 'disabled' : ''}>
           ${ICONS.plus}<span>${escapeHtml(dictionary.addAccount)}</span>
-        </button>
-        <button class="btn btn-icon ${uiState.isThemeModalOpen ? 'active' : ''}" data-action="open-theme" title="${escapeHtml(dictionary.themeBtn)}">
-          ${ICONS.palette}
         </button>
         <button class="btn btn-lang" data-action="toggle-lang">${langToggleLabel}</button>
       </div>
@@ -3567,35 +3264,6 @@ function bindDynamicInputHandlers() {
       }
     });
   }
-
-  activeRootElement.querySelectorAll('input[data-color-key]').forEach((colorPicker) => {
-    colorPicker.addEventListener('input', (event) => {
-      const colorKey = event.target.getAttribute('data-color-key');
-      const colorValue = event.target.value;
-      if (!colorKey || !colorValue) {
-        return;
-      }
-
-      if (uiState.themePreset !== 'custom') {
-        uiState.themeCustom = getActiveCustomColors();
-        uiState.themePreset = 'custom';
-        activeRootElement.querySelectorAll('.preset-chip.active').forEach((chip) => {
-          chip.classList.remove('active');
-        });
-      }
-
-      uiState.themeCustom[colorKey] = colorValue;
-      const hexLabel = activeRootElement.querySelector(`[data-color-hex="${colorKey}"]`);
-      if (hexLabel) {
-        hexLabel.textContent = colorValue;
-      }
-      applyThemePreferences();
-    });
-
-    colorPicker.addEventListener('change', () => {
-      void persistUiPreferences();
-    });
-  });
 }
 
 /**
@@ -3606,6 +3274,7 @@ function renderDashboard() {
     return;
   }
 
+  syncHostColorScheme();
   const dictionary = getDictionary();
   const nowMs = Date.now();
   const dashboard = uiState.dashboard;
@@ -3628,7 +3297,6 @@ function renderDashboard() {
     </div>
     ${renderSwitchModal()}
     ${renderDeleteModal()}
-    ${renderThemeModal()}
     ${renderOAuthModal()}
     ${toastHtml}
   `;
@@ -3641,9 +3309,9 @@ function renderDashboard() {
 // ============================================================================
 
 /**
- * Обрабатывает клики по кнопкам темы и переключения языка.
+ * Обрабатывает переключение языка интерфейса.
  */
-function handleThemeAndLanguageAction(action, targetElement, event) {
+function handleLanguageAction(action) {
   if (action === 'toggle-lang') {
     const nextLang = getActiveLocale() === 'ru' ? 'en' : 'ru';
     uiState.langMode = nextLang;
@@ -3651,48 +3319,6 @@ function handleThemeAndLanguageAction(action, targetElement, event) {
     renderDashboard();
     void ctx.settings.set('lang', uiState.langMode).catch(() => {
       // Настройка языка сохранится локально в ui-preferences.json даже при ошибке хоста
-    });
-    void persistUiPreferences();
-    return true;
-  }
-
-  if (action === 'open-theme') {
-    uiState.isThemeModalOpen = true;
-    renderDashboard();
-    return true;
-  }
-
-  if (action === 'close-theme-modal' || (action === 'close-theme-backdrop' && event.target === targetElement)) {
-    uiState.isThemeModalOpen = false;
-    renderDashboard();
-    void persistUiPreferences();
-    return true;
-  }
-
-  if (action === 'select-preset') {
-    const presetName = targetElement.getAttribute('data-preset');
-    if (presetName && (presetName === 'auto' || THEME_PRESETS[presetName])) {
-      uiState.themePreset = presetName;
-      if (THEME_PRESETS[presetName]) {
-        uiState.themeCustom = { ...THEME_PRESETS[presetName] };
-      }
-      applyThemePreferences();
-      renderDashboard();
-      void ctx.settings.set('themePreset', presetName).catch(() => {
-        // Ошибку записи в общие настройки игнорируем — локальный файл преференсов обновится отдельно
-      });
-      void persistUiPreferences();
-    }
-    return true;
-  }
-
-  if (action === 'reset-theme') {
-    uiState.themePreset = 'auto';
-    uiState.themeCustom = { ...THEME_PRESETS.neutral };
-    applyThemePreferences();
-    renderDashboard();
-    void ctx.settings.set('themePreset', 'auto').catch(() => {
-      // Ошибку записи в общие настройки игнорируем — локальный файл преференсов обновится отдельно
     });
     void persistUiPreferences();
     return true;
@@ -3789,7 +3415,7 @@ function handleActionClick(event) {
   const action = targetElement.getAttribute('data-action');
   const accountId = targetElement.getAttribute('data-id');
 
-  if (handleThemeAndLanguageAction(action, targetElement, event)) {
+  if (handleLanguageAction(action)) {
     return;
   }
   if (handleAccountModalAction(action, accountId, targetElement, event)) {
@@ -3976,7 +3602,7 @@ const pageHandle = ctx.slots.registerSidebarPage({
     activeRootElement = appRootElement;
 
     appRootElement.addEventListener('click', handleActionClick);
-    applyThemePreferences();
+    syncHostColorScheme();
     renderDashboard();
     void reloadDashboard();
     syncAutoRefreshTimer();
@@ -4024,15 +3650,8 @@ ctx.settings.onChange((nextSettings) => {
   );
   uiState.shouldAutoRestartOnSwitch = Boolean(nextSettings.restartAfterSwitch);
 
-  if (nextSettings.themePreset && (nextSettings.themePreset === 'auto' || THEME_PRESETS[nextSettings.themePreset])) {
-    uiState.themePreset = nextSettings.themePreset;
-    if (THEME_PRESETS[nextSettings.themePreset]) {
-      uiState.themeCustom = { ...THEME_PRESETS[nextSettings.themePreset] };
-    }
-  }
-
   syncAutoRefreshTimer();
-  applyThemePreferences();
+  syncHostColorScheme();
   renderDashboard();
 });
 
