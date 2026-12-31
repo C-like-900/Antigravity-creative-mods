@@ -24,7 +24,7 @@ function createEmojiChatCore() {
   const DEFAULT_MAX_AVOID_HISTORY = 8;
 
   const PLACEHOLDER_TITLE_RE =
-    /^(?:new\s+(?:conversation|chat|thread)|untitled(?:\s+(?:conversation|chat))?|новый\s+(?:разговор|диалог|чат)|без\s+названия|(?:generating|loading|creating|генерация|создание|загрузка)(?:\.{1,3}|…)?|\.{2,}|…+|新对话|新しい会話)$/iu;
+    /^(?:\(?(?:untitled|без\s+названия)\)?|new\s+(?:conversation|chat|thread)|untitled(?:\s+(?:conversation|chat|thread))?|новый\s+(?:разговор|диалог|чат)|новая\s+беседа|(?:беседа|разговор|диалог|чат)\s+без\s+названия|(?:generating|loading|creating|генерация|создание|загрузка)(?:\.{1,3}|…)?|\.{2,}|…+|新对话|新しい会話)$/iu;
 
   const SEPARATOR_SPECS = {
     dot: { char: '·', className: 'ag-cr-ec-sep-dot' },
@@ -127,6 +127,10 @@ function createEmojiChatCore() {
     inFlightTitleKey,
     lastFailedAtMs = 0,
     nowMs = Date.now(),
+    reduxTitleKey = '',
+    summaryStoreLoaded = false,
+    everHadSummaryStore = false,
+    wasRecentlyEdited = false,
   }) {
     if (!titleKey) {
       return { needed: false, isRename: false };
@@ -137,7 +141,22 @@ function createEmojiChatCore() {
 
     const isRename = Boolean(cachedEntry && cachedEntry.titleKey && cachedEntry.titleKey !== titleKey);
     if (isRename) {
+      // Защита от ложного массового ренейма при временном сбросе Redux trajectorySummaries
+      // (когда Antigravity на секунду рендерит системную заглушку вроде «Беседа без названия»):
+      // переосмысляем эмодзи только если Redux подтвердил новое название или чат редактировали вручную.
+      if (summaryStoreLoaded) {
+        if (reduxTitleKey !== titleKey && !wasRecentlyEdited) {
+          return { needed: false, isRename: false };
+        }
+      } else if (everHadSummaryStore && !wasRecentlyEdited) {
+        return { needed: false, isRename: false };
+      }
       return { needed: true, isRename: true };
+    }
+
+    // Если Redux-стор загружен, но у чата там ещё нет реального названия — это системная заглушка
+    if (!cachedEntry && summaryStoreLoaded && !reduxTitleKey && !wasRecentlyEdited) {
+      return { needed: false, isRename: false };
     }
 
     if (cachedEntry && cachedEntry.emoji && cachedEntry.titleKey === titleKey) {
@@ -260,6 +279,7 @@ const PREWARM_MAX_CHATS = 60;
 const MAX_CLIENT_BATCH_SIZE = 12;
 const RPC_TIMEOUT_MS = 28_000;
 const KEBAB_MEMORY_TTL_MS = 2500;
+const RECENT_INLINE_EDIT_TTL_MS = 8000;
 
 ctx.claim('sidebar:row-emoji');
 ctx.claim('sidebar:chat-menu-emoji');
@@ -283,7 +303,10 @@ const regeneratingCascadeIds = new Set();
 const avoidHistoryByCascadeId = new Map();
 // Метки временных ошибок RPC: `${cascadeId}::${titleKey}` -> timestampMs
 const failedRequests = new Map();
+// Чаты, которые пользователь только что редактировал вручную (inline input): cascadeId -> timestampMs
+const recentlyEditedAtByCascadeId = new Map();
 
+let everHadSummaryStore = false;
 let batchFlushTimerId = 0;
 let isBatchFlushRunning = false;
 let lastPrewarmAtMs = 0;
@@ -1227,9 +1250,42 @@ function prewarmHiddenSummaries(summaryMaps, nowMs) {
 // ============================================================================
 
 /**
+ * Проверяет, содержит ли текущая карта `trajectorySummaries` загруженные записи.
+ */
+function hasLoadedSummaryStore(summaryMaps) {
+  if (!summaryMaps || typeof summaryMaps !== 'object') {
+    return false;
+  }
+  const primary = summaryMaps.primary;
+  if (primary && typeof primary === 'object' && Object.keys(primary).length > 0) {
+    return true;
+  }
+  const fallback = summaryMaps.fallback;
+  return Boolean(fallback && typeof fallback === 'object' && Object.keys(fallback).length > 0);
+}
+
+/**
+ * Возвращает true, если указанный чат редактировался пользователем в течение последних секунд.
+ */
+function wasChatRecentlyEdited(cascadeId, nowMs) {
+  const editedAt = recentlyEditedAtByCascadeId.get(cascadeId) || 0;
+  if (!editedAt) {
+    return false;
+  }
+  if (nowMs - editedAt <= RECENT_INLINE_EDIT_TTL_MS) {
+    return true;
+  }
+  recentlyEditedAtByCascadeId.delete(cascadeId);
+  return false;
+}
+
+/**
  * Синхронизирует префикс эмодзи для одной строки списка чатов.
  */
-function syncSidebarRow(rowElement, { editingCascadeId, summaryMaps, nowMs, animatedCascadeIds }) {
+function syncSidebarRow(
+  rowElement,
+  { editingCascadeId, summaryMaps, summaryStoreLoaded, nowMs, animatedCascadeIds },
+) {
   const cascadeId = String(rowElement.getAttribute('data-cascade-id') || '').trim();
   if (!cascadeId) {
     return;
@@ -1237,6 +1293,7 @@ function syncSidebarRow(rowElement, { editingCascadeId, summaryMaps, nowMs, anim
 
   // На время переименования убираем наш префикс — поле ввода должно оставаться чистым
   if (editingCascadeId === cascadeId || hasActiveInlineEditor(rowElement)) {
+    recentlyEditedAtByCascadeId.set(cascadeId, nowMs);
     removePrefixIn(rowElement);
     return;
   }
@@ -1253,9 +1310,16 @@ function syncSidebarRow(rowElement, { editingCascadeId, summaryMaps, nowMs, anim
   }
 
   const titleKey = core.normalizeTitleKey(rawTitle);
+  const summary = getSummaryEntry(summaryMaps, cascadeId);
+  const reduxTitle = String(summary?.annotations?.title || summary?.summary || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const reduxTitleKey = core.isPlaceholderTitle(reduxTitle) ? '' : core.normalizeTitleKey(reduxTitle);
+
   const cached = emojiCache.get(cascadeId) || null;
   const inFlightKey = inFlightTitleKeys.get(cascadeId) || '';
   const failedAtMs = failedRequests.get(`${cascadeId}::${titleKey}`) || 0;
+  const wasRecentlyEdited = wasChatRecentlyEdited(cascadeId, nowMs);
 
   if (isCacheLoaded && !regeneratingCascadeIds.has(cascadeId)) {
     const decision = core.evaluateResolutionNeed({
@@ -1264,13 +1328,16 @@ function syncSidebarRow(rowElement, { editingCascadeId, summaryMaps, nowMs, anim
       inFlightTitleKey: inFlightKey,
       lastFailedAtMs: failedAtMs,
       nowMs,
+      reduxTitleKey,
+      summaryStoreLoaded,
+      everHadSummaryStore,
+      wasRecentlyEdited,
     });
 
     if (decision.needed) {
       if (decision.isRename) {
         avoidHistoryByCascadeId.delete(cascadeId);
       }
-      const summary = getSummaryEntry(summaryMaps, cascadeId);
       const project = resolveProjectName(cascadeId, summary, rowElement);
       enqueueChatResolution({
         cascadeId,
@@ -1306,7 +1373,14 @@ function syncSidebarRow(rowElement, { editingCascadeId, summaryMaps, nowMs, anim
 /**
  * Синхронизирует префикс эмодзи для названия активного чата в шапке (breadcrumb).
  */
-function syncHeaderBreadcrumb({ activeCascadeId, editingCascadeId, summaryMaps, nowMs, animatedCascadeIds }) {
+function syncHeaderBreadcrumb({
+  activeCascadeId,
+  editingCascadeId,
+  summaryMaps,
+  summaryStoreLoaded,
+  nowMs,
+  animatedCascadeIds,
+}) {
   const breadcrumbNav = findHeaderBreadcrumbNav();
   if (!breadcrumbNav || !breadcrumbNav.isConnected) {
     return;
@@ -1319,6 +1393,9 @@ function syncHeaderBreadcrumb({ activeCascadeId, editingCascadeId, summaryMaps, 
 
   const target = findHeaderBreadcrumbTarget(breadcrumbNav);
   if (!target || target.editing || editingCascadeId === activeCascadeId || !target.titleSpan) {
+    if (target?.editing || editingCascadeId === activeCascadeId) {
+      recentlyEditedAtByCascadeId.set(activeCascadeId, nowMs);
+    }
     removePrefixIn(breadcrumbNav);
     return;
   }
@@ -1332,7 +1409,7 @@ function syncHeaderBreadcrumb({ activeCascadeId, editingCascadeId, summaryMaps, 
   const titleKey = core.normalizeTitleKey(rawTitle);
   const summary = getSummaryEntry(summaryMaps, activeCascadeId);
   const reduxTitle = String(summary?.annotations?.title || summary?.summary || '').replace(/\s+/g, ' ').trim();
-  const reduxTitleKey = core.normalizeTitleKey(reduxTitle);
+  const reduxTitleKey = core.isPlaceholderTitle(reduxTitle) ? '' : core.normalizeTitleKey(reduxTitle);
 
   // Защита от 1-кадровой гонки при переключении чата
   if (reduxTitleKey && reduxTitleKey !== titleKey) {
@@ -1343,6 +1420,7 @@ function syncHeaderBreadcrumb({ activeCascadeId, editingCascadeId, summaryMaps, 
   const cached = emojiCache.get(activeCascadeId) || null;
   const inFlightKey = inFlightTitleKeys.get(activeCascadeId) || '';
   const failedAtMs = failedRequests.get(`${activeCascadeId}::${titleKey}`) || 0;
+  const wasRecentlyEdited = wasChatRecentlyEdited(activeCascadeId, nowMs);
 
   if (isCacheLoaded && !regeneratingCascadeIds.has(activeCascadeId)) {
     const decision = core.evaluateResolutionNeed({
@@ -1351,6 +1429,10 @@ function syncHeaderBreadcrumb({ activeCascadeId, editingCascadeId, summaryMaps, 
       inFlightTitleKey: inFlightKey,
       lastFailedAtMs: failedAtMs,
       nowMs,
+      reduxTitleKey,
+      summaryStoreLoaded,
+      everHadSummaryStore,
+      wasRecentlyEdited,
     });
 
     if (decision.needed) {
@@ -1546,6 +1628,10 @@ function syncAllDom(animatedCascadeIds = null) {
   const reduxState = ctx.state.getReduxState();
   const editingCascadeId = getEditingCascadeId(reduxState);
   const summaryMaps = ctx.state.getTrajectorySummaries();
+  const summaryStoreLoaded = hasLoadedSummaryStore(summaryMaps);
+  if (summaryStoreLoaded) {
+    everHadSummaryStore = true;
+  }
   const activeCascadeId = ctx.state.getActiveConversationId();
   const nowMs = Date.now();
 
@@ -1553,10 +1639,23 @@ function syncAllDom(animatedCascadeIds = null) {
     '[data-testid="conversation-row-sidebar"], [data-testid="conversation-row"]',
   );
   for (let i = 0; i < rowElements.length; i += 1) {
-    syncSidebarRow(rowElements[i], { editingCascadeId, summaryMaps, nowMs, animatedCascadeIds });
+    syncSidebarRow(rowElements[i], {
+      editingCascadeId,
+      summaryMaps,
+      summaryStoreLoaded,
+      nowMs,
+      animatedCascadeIds,
+    });
   }
 
-  syncHeaderBreadcrumb({ activeCascadeId, editingCascadeId, summaryMaps, nowMs, animatedCascadeIds });
+  syncHeaderBreadcrumb({
+    activeCascadeId,
+    editingCascadeId,
+    summaryMaps,
+    summaryStoreLoaded,
+    nowMs,
+    animatedCascadeIds,
+  });
   syncConversationMenus();
   prewarmHiddenSummaries(summaryMaps, nowMs);
 }
@@ -1696,6 +1795,7 @@ ctx.onDispose(() => {
   inFlightTitleKeys.clear();
   regeneratingCascadeIds.clear();
   avoidHistoryByCascadeId.clear();
+  recentlyEditedAtByCascadeId.clear();
   removeAllMenuItems();
   removeAllPrefixes();
 });

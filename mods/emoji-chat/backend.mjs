@@ -20,6 +20,11 @@ const MAX_TITLE_LENGTH = 160;
 const MAX_PROJECT_LENGTH = 80;
 const MAX_AVOID_EMOJIS = 12;
 
+// Серверная страховка: системные заголовки-заглушки Antigravity (RU/EN) никогда не должны
+// перезаписывать кэш эмодзи на диске (например «Беседа без названия» при переподключении LS)
+const PLACEHOLDER_TITLE_RE =
+  /^(?:\(?(?:untitled|без\s+названия)\)?|new\s+(?:conversation|chat|thread)|untitled(?:\s+(?:conversation|chat|thread))?|новый\s+(?:разговор|диалог|чат)|новая\s+беседа|(?:беседа|разговор|диалог|чат)\s+без\s+названия|(?:generating|loading|creating|генерация|создание|загрузка)(?:\.{1,3}|…)?|\.{2,}|…+|新对话|新しい会話)$/iu;
+
 /**
  * Санитизирует список эмодзи, которые нужно исключить при ручном переподборе «Change Emoji».
  */
@@ -95,7 +100,7 @@ export function createBackend(hostCtx) {
       const cascadeId = String(rawItem.cascadeId || '').trim();
       const title = String(rawItem.title || '').replace(/\s+/g, ' ').trim().slice(0, MAX_TITLE_LENGTH);
       const titleKey = storeMod.normalizeTitleKey(title);
-      if (!cascadeId || !titleKey) {
+      if (!cascadeId || !titleKey || PLACEHOLDER_TITLE_RE.test(title)) {
         continue;
       }
 
